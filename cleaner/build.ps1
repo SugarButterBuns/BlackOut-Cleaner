@@ -37,6 +37,18 @@ $env:ANDROID_NDK_HOME = $ndk
 $env:JAVA_HOME = $Jdk
 $env:PATH = "$Jdk\bin;$env:PATH"
 
+# The app's version comes from Cargo.toml: change `version` there for a new release.
+# Android's versionCode is made from it (1.2.3 -> 10203), so each release counts higher
+# and Android accepts it as an update.
+$cargoToml = Get-Content -Raw (Join-Path $here 'Cargo.toml')
+if ($cargoToml -notmatch '(?ms)^\[package\][^\[]*?^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"') {
+    throw 'Cargo.toml has no version = "MAJOR.MINOR.PATCH" in [package]'
+}
+$versionName = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+if ([int]$Matches[2] -gt 99 -or [int]$Matches[3] -gt 99) { throw "Version ${versionName}: minor and patch must be 99 or less" }
+$versionCode = [int]$Matches[1] * 10000 + [int]$Matches[2] * 100 + [int]$Matches[3]
+Write-Host "Version $versionName (versionCode $versionCode)"
+
 $out = Join-Path $here 'out'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force "$out\lib", "$here\assets" | Out-Null
@@ -69,7 +81,7 @@ if ($LASTEXITCODE -or -not (Test-Path $launcherApk)) {
 # 3. Resources + manifest + assets
 & "$buildTools\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
 & "$buildTools\aapt2.exe" link -I "$platform\android.jar" --manifest "$here\AndroidManifest.xml" -A "$here\assets" `
-    -o "$out\unsigned.apk" --min-sdk-version 28 --target-sdk-version 34 --version-code 1 --version-name 0.1.0 "$out\res.zip"
+    -o "$out\unsigned.apk" --min-sdk-version 28 --target-sdk-version 34 --version-code $versionCode --version-name $versionName "$out\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 link failed' }
 
 # 4. Signing key. Your own key is made on the first build and reused after that, so

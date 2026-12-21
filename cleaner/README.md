@@ -81,6 +81,8 @@ The build makes one APK per CPU type plus one with all of them, in `out/`:
 
 To see which one a TV needs: `adb shell getprop ro.product.cpu.abilist`. A wrong one is refused at install (`INSTALL_FAILED_NO_MATCHING_ABIS`) and changes nothing. All share one signing key and version, so any of them installs over any other.
 
+**Version:** the build takes it from `version` in `Cargo.toml`, and Android's version code is worked out from it (`0.2.0` becomes `200`, `1.2.3` becomes `10203`). For a new release, raise `version` there; nothing else needs changing. Each part after the first must be 99 or less.
+
 It needs Rust with the Android targets (`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`) and the Android SDK, build-tools and NDK from Android Studio. The first build creates your own signing key in `signing/` (git-ignored).
 
 `Cargo.lock` pins `jobserver` to 0.1.32: newer versions pull `getrandom` 0.4 into the Windows-side build, and on the `windows-gnu` toolchain that needs a full MinGW `dlltool`.
