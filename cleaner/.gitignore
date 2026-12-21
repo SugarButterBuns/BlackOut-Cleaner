@@ -1,0 +1,5 @@
+target/
+out/
+assets/
+# Your private signing key - never commit this
+signing/

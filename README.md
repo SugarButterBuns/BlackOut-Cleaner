@@ -14,6 +14,8 @@ A tiny, pure-black home screen for Google TV / Android TV, made for OLED TVs, pl
 The app's internal package ID is `dev.blackhome.launcher` (from its first name, Black Home); you'll see it in the ADB commands below.
 
 > **Want to debloat your TV too?** See **[DEBLOAT.md](DEBLOAT.md)** for the step-by-step guide, the exact package list and how to undo everything.
+>
+> **Or do it from the TV itself:** **[BlackOut Cleaner](cleaner/README.md)** is a remote-controlled TV app (written in Rust) that finds and removes bloatware, fixes privacy settings, blocks ads for the whole TV through Private DNS, and installs BlackOut Launcher in one click.
 
 ---
 
@@ -87,7 +89,7 @@ The first build creates **your own signing key** in `launcher/signing/`. It's gi
 | What | Where |
 |---|---|
 | Which apps appear, and their order | The `APPS` list at the top of [`HomeActivity.java`](launcher/src/dev/blackhome/launcher/HomeActivity.java). Use package names, e.g. `com.netflix.ninja`. Also add each one to `<queries>` in [`AndroidManifest.xml`](launcher/AndroidManifest.xml), or Android 11+ hides it from the app. |
-| Screensaver picture | Put your image at `launcher/res/raw/screensaver.webp` (or `.jpg` / `.png`) before building. Leave it out for a plain black screensaver. |
+| Screensaver picture | Put your image at `launcher/res/raw/screensaver.webp` (or `.jpg` / `.png`) before building. Leave it out for a plain black screensaver. The folder is git-ignored, and `build.ps1 -NoPicture` builds without it (into `launcher/out-plain/`). BlackOut Cleaner always bundles that plain build, so your picture is never shared with it. |
 | Focus size | `FOCUS_SCALE` in `HomeActivity.java` (default `1.05f`) |
 | Clock format and colour | `setFormat12Hour` / `setFormat24Hour` / `setTextColor` in `HomeActivity.java` |
 
