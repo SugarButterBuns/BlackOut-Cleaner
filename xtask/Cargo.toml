@@ -1,0 +1,19 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Builds BlackOut Cleaner and BlackOut Launcher: run `cargo xtask` from the repository folder."
+
+# This runs on your PC, not on the TV. Its dependencies are kept to pure-Rust crates:
+# the newest `zip` crate pulls in `getrandom` 0.4 and `windows-sys`, which need a full
+# MinGW to build on the windows-gnu toolchain, so the little zip handling an APK needs
+# is in src/zip.rs instead.
+[dependencies]
+anyhow = "1.0.105"
+flate2 = "1.1.11"
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.3"

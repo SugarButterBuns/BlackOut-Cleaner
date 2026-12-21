@@ -1,0 +1,3 @@
+# `cargo xtask ...` runs the build tool in xtask/. Run it from this repository's top folder.
+[alias]
+xtask = "run --quiet --manifest-path xtask/Cargo.toml --"

@@ -105,17 +105,19 @@ You need a Windows PC on the same network as the TV, and ADB ([Google's Platform
 
 ## Build the launcher
 
-From PowerShell, in this folder:
+You need [Rust](https://rustup.rs). Then, from a terminal in this folder, on Windows, macOS or Linux:
 
-```powershell
-# One-time: downloads JDK 17 + Android build-tools 34 + platform 34 into .\toolchain (~300 MB).
+```sh
+# One-time: downloads JDK 17 + Android build-tools 34 + platform 34 into ./toolchain (~300 MB).
 # Read the Android SDK License first: https://developer.android.com/studio/terms
-.\tools\get-toolchain.ps1 -AcceptAndroidSdkLicense
+cargo xtask toolchain --accept-android-sdk-license
 
-.\launcher\build.ps1
+cargo xtask launcher
 ```
 
-If you already have an Android SDK, pass `-Jdk`, `-BuildTools` and `-AndroidJar` to `build.ps1` instead of downloading.
+If you already have Android Studio, skip the download: the build then uses `JAVA_HOME` (or Android Studio's own Java) and the Android SDK, which needs build-tools and Android 14 (API 34). Or point at them with `--jdk`, `--build-tools` and `--android-jar`.
+
+The build steps are a small Rust program in [`xtask/`](xtask/src/main.rs), run through `cargo xtask` (an alias in `.cargo/config.toml`). Run it from this folder; `cargo xtask` on its own lists every task and option.
 
 The first build creates **your own signing key** in `launcher/signing/`. It's git-ignored, so keep it private and backed up. Updates must be signed with the same key, or you'll have to uninstall BlackOut Launcher first.
 
@@ -124,7 +126,7 @@ The first build creates **your own signing key** in `launcher/signing/`. It's gi
 | What | Where |
 |---|---|
 | Which apps appear, and their order | The `APPS` list at the top of [`HomeActivity.java`](launcher/src/dev/blackhome/launcher/HomeActivity.java). Use package names, e.g. `com.netflix.ninja`. Also add each one to `<queries>` in [`AndroidManifest.xml`](launcher/AndroidManifest.xml), or Android 11+ hides it from the app. |
-| Screensaver picture | Put your image at `launcher/res/raw/screensaver.webp` (or `.jpg` / `.png`) before building. Leave it out for a plain black screensaver. The folder is git-ignored, and `build.ps1 -NoPicture` builds without it (into `launcher/out-plain/`). BlackOut Cleaner always bundles that plain build, so your picture is never shared with it. |
+| Screensaver picture | Put your image at `launcher/res/raw/screensaver.webp` (or `.jpg` / `.png`) before building. Leave it out for a plain black screensaver. The folder is git-ignored, and `cargo xtask launcher --no-picture` builds without it (into `launcher/out-plain/`). BlackOut Cleaner always bundles that plain build, so your picture is never shared with it. |
 | Focus size | `FOCUS_SCALE` in `HomeActivity.java` (default `1.05f`) |
 | Clock format and colour | `setFormat12Hour` / `setFormat24Hour` / `setTextColor` in `HomeActivity.java` |
 

@@ -14,3 +14,6 @@ launcher/res/raw/
 toolchain/
 adb/
 platform-tools/
+
+# The build tool's compiled output
+xtask/target/

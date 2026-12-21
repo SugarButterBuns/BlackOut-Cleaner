@@ -58,15 +58,17 @@ Ready-made, signed APKs are on the **[Releases page](https://github.com/SugarBut
 
 ## Build
 
-To build it yourself instead, from PowerShell, in this folder:
+To build it yourself instead, from a terminal in the repository's top folder (one up from this one), on Windows, macOS or Linux:
 
-```powershell
+```sh
 cargo install cargo-ndk           # once
-.\build.ps1                       # arm64 + 32-bit arm (many Google TVs run 32-bit Android)
-.\build.ps1 -Emulator             # also x86_64, for the Android emulator
+cargo xtask cleaner               # arm64 + 32-bit arm (many Google TVs run 32-bit Android)
+cargo xtask cleaner --emulator    # also x86_64, for the Android emulator
 ```
 
-The build also builds BlackOut Launcher for the Launcher tab, with `-NoPicture`: the
+`--abis arm64-v8a` builds only the CPU types listed; `--sdk` and `--jdk` point at an Android SDK and JDK when they aren't found on their own (`ANDROID_HOME`, `JAVA_HOME`, or where Android Studio puts them). The build steps are in [`../xtask/src/cleaner.rs`](../xtask/src/cleaner.rs).
+
+The build also builds BlackOut Launcher for the Launcher tab, with `--no-picture`: the
 launcher inside the Cleaner always has a plain black screensaver, never your own picture
 from `launcher/res/raw/`. The build stops if a picture somehow ends up in it.
 
@@ -74,10 +76,10 @@ The build makes one APK per CPU type plus one with all of them, in `out/`:
 
 | APK | For | Size |
 |---|---|---|
-| `BlackOutCleaner-armeabi-v7a.apk` | TVs running 32-bit Android: most budget Google TVs, even ones with a 64-bit chip (Android reports `armeabi-v7a` only) | ~2.3 MB |
-| `BlackOutCleaner-arm64-v8a.apk` | TVs running 64-bit Android (Android reports `arm64-v8a`) | ~2.3 MB |
-| `BlackOutCleaner.apk` | Any ARM TV, when you don't know which. Android installs only the code that fits. | ~4.4 MB |
-| `BlackOutCleaner-x86_64.apk` | The Android emulator (with `-Emulator`) | ~2.6 MB |
+| `BlackOutCleaner-armeabi-v7a.apk` | TVs running 32-bit Android: most budget Google TVs, even ones with a 64-bit chip (Android reports `armeabi-v7a` only) | ~2.1 MB |
+| `BlackOutCleaner-arm64-v8a.apk` | TVs running 64-bit Android (Android reports `arm64-v8a`) | ~2.1 MB |
+| `BlackOutCleaner.apk` | Any ARM TV, when you don't know which. Android installs only the code that fits. | ~4.2 MB |
+| `BlackOutCleaner-x86_64.apk` | The Android emulator (with `--emulator`) | ~2.4 MB |
 
 To see which one a TV needs: `adb shell getprop ro.product.cpu.abilist`. A wrong one is refused at install (`INSTALL_FAILED_NO_MATCHING_ABIS`) and changes nothing. All share one signing key and version, so any of them installs over any other.
 
@@ -85,16 +87,16 @@ To see which one a TV needs: `adb shell getprop ro.product.cpu.abilist`. A wrong
 
 It needs Rust with the Android targets (`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`) and the Android SDK, build-tools and NDK from Android Studio. The first build creates your own signing key in `signing/` (git-ignored).
 
-`Cargo.lock` pins `jobserver` to 0.1.32: newer versions pull `getrandom` 0.4 into the Windows-side build, and on the `windows-gnu` toolchain that needs a full MinGW `dlltool`.
+`Cargo.lock` pins `jobserver` to 0.1.32: newer versions pull `getrandom` 0.4 into the Windows-side build, and on the `windows-gnu` toolchain that needs a full MinGW `dlltool`. For the same reason the build tool in `xtask/` uses only pure-Rust crates, with its own small zip code instead of the `zip` crate.
 
 ## Install
 
 Turn on **Network debugging** on the TV (**Settings → System → Developer options**), then from a PC on the same network:
 
-```powershell
+```sh
 adb connect TV_IP:5555
 adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.0-armeabi-v7a.apk   # a downloaded release
-adb -s TV_IP:5555 install -r out\BlackOutCleaner.apk                  # or your own build
+adb -s TV_IP:5555 install -r out/BlackOutCleaner.apk                  # or your own build
 ```
 
 Then open **BlackOut Cleaner** from the TV's apps. The first time, tick **Always allow** on the "Allow USB debugging?" prompt.
@@ -105,11 +107,13 @@ An APK you built yourself is signed with your own key, not the release key, so A
 
 The parsers, the catalog rules and the ADB key code have unit tests. They run on Android, so run them in the emulator:
 
-```powershell
+```sh
 cargo ndk -t x86_64 -P 28 test --no-run
 adb push <test binary> /data/local/tmp/cleaner-tests
 adb shell /data/local/tmp/cleaner-tests
 ```
+
+The build tool's own tests (its zip code, version numbers and passwords) run on your PC: `cargo test --manifest-path xtask/Cargo.toml` from the top folder.
 
 ## Code map
 
