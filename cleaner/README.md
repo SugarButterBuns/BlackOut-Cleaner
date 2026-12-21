@@ -5,10 +5,10 @@ A Google TV app, written in Rust, that cleans up the TV from the TV itself, usin
 | Tab | What it does |
 |---|---|
 | **Overview** | Connects, scans the whole TV and sums it up: bloat found, the memory it uses, privacy concerns, ad blocking and launcher status. |
-| **Bloatware** | Every package on the TV, sorted into **Recommended**, **Optional**, **Suspected** and **All apps**. Remove or disable each one, or remove all recommended at once. |
+| **Bloatware** | Every package on the TV, sorted into **Recommended**, **Optional**, **Suspected** and **All apps**. Each has a description. Remove or disable one at a time, or tick several and remove or disable them all in one go. |
 | **Privacy** | Tracking apps (ACR), Wi-Fi and Bluetooth background scanning, location, accessibility services that can read the screen, apps holding the microphone, camera or location, the advertising ID, Privacy Sandbox, usage & diagnostics, and Network debugging itself. Fixes what it can, and opens the right settings screen for what only Google's settings can change. |
 | **Ad blocking** | Blocks ad and tracking domains for every app through encrypted Private DNS (AdGuard, DNSForge, Control D and more). Checks the internet still works afterwards, and puts the old setting back if it doesn't. |
-| **Launcher** | One-click install of [BlackOut Launcher](../README.md): installs it, makes it the Home app and turns on its Home-button service. One click to go back to Google TV's home screen. |
+| **Launcher** | One-click install of [BlackOut Launcher](../README.md#blackout-launcher): installs it, makes it the Home app and turns on its Home-button service. One click to go back to Google TV's home screen. |
 | **Restore** | Everything that came with the TV and was removed or disabled, with Restore for each, or all at once. |
 
 Nothing changes without a confirmation dialog, and each dialog starts on **Cancel**.
