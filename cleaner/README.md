@@ -2,7 +2,12 @@
 
 A Google TV app, written in Rust, that cleans up the TV from the TV itself, using only the remote.
 
-![The Ad blocking tab, with DNSForge on and a test showing 2 of 2 ad domains blocked](../docs/cleaner-ad-blocking.png)
+<p>
+  <img src="../docs/cleaner-bloatware.png" width="49%" alt="The Bloatware tab on a fresh Google TV: three optional Google apps, each with a description, two ticked, and Remove selected (2)">
+  <img src="../docs/cleaner-ad-blocking.png" width="49%" alt="The Ad blocking tab, with DNSForge on and a test showing 2 of 2 ad domains blocked">
+</p>
+
+<sub>Left: the Bloatware tab on a fresh Google TV, with two apps ticked to remove together. Right: ad blocking on, with the blocking test passed. Both taken in Google's Google TV emulator.</sub>
 
 | Tab | What it does |
 |---|---|

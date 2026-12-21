@@ -10,7 +10,12 @@ Debloat, privacy and ad blocking for Google TV, done from the TV itself with the
 
 ## BlackOut Cleaner
 
-![BlackOut Cleaner's Ad blocking tab, with DNSForge on and a test showing 2 of 2 ad domains blocked](docs/cleaner-ad-blocking.png)
+<p>
+  <img src="docs/cleaner-bloatware.png" width="49%" alt="The Bloatware tab on a fresh Google TV: three optional Google apps, each with a description, two ticked, and Remove selected (2)">
+  <img src="docs/cleaner-ad-blocking.png" width="49%" alt="The Ad blocking tab, with DNSForge on and a test showing 2 of 2 ad domains blocked">
+</p>
+
+<sub>Left: the Bloatware tab on a fresh Google TV, with two apps ticked to remove together. Right: ad blocking on, with the blocking test passed. Both taken in Google's Google TV emulator.</sub>
 
 - **Bloatware:** every package, sorted into Recommended, Optional and Suspected, each with a description. Tick several and remove or disable them all at once. Anything the TV needs to work is protected and never offered.
 - **Privacy:** tracking apps, background Wi-Fi and Bluetooth scanning, location, apps holding the microphone, camera or location, the advertising ID and Google's usage reporting.
