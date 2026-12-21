@@ -37,9 +37,21 @@ When you've finished, use **Privacy → Network debugging → Turn off now**. Wh
 
 Private DNS blocks whole domains. It can't block ads served from the same domain as the content (YouTube's video ads), or apps that use their own DNS. It does block ad and tracking servers for every other app, the Google TV home screen included, with nothing running in the background.
 
+## Download
+
+Ready-made, signed APKs are on the **[Releases page](https://github.com/SugarButterBuns/BlackOut-Cleaner/releases/latest)**, so you don't need to build anything:
+
+| File | For |
+|---|---|
+| `BlackOutCleaner-<version>-armeabi-v7a.apk` | Most Google TVs: many run 32-bit Android even on a 64-bit chip |
+| `BlackOutCleaner-<version>-arm64-v8a.apk` | TVs running 64-bit Android |
+| `BlackOutCleaner-<version>-universal.apk` | Either, when you don't know which (about twice the size) |
+
+`adb shell getprop ro.product.cpu.abilist` tells you which: if it starts with `arm64-v8a`, use the arm64 file. Every release APK is signed with the same key, so each update installs over the last. `SHA256SUMS.txt` in each release has the checksums.
+
 ## Build
 
-From PowerShell, in this folder:
+To build it yourself instead, from PowerShell, in this folder:
 
 ```powershell
 cargo install cargo-ndk           # once
@@ -68,12 +80,17 @@ It needs Rust with the Android targets (`rustup target add aarch64-linux-android
 
 ## Install
 
+Turn on **Network debugging** on the TV (**Settings → System → Developer options**), then from a PC on the same network:
+
 ```powershell
 adb connect TV_IP:5555
-adb -s TV_IP:5555 install -r out\BlackOutCleaner.apk
+adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.0-armeabi-v7a.apk   # a downloaded release
+adb -s TV_IP:5555 install -r out\BlackOutCleaner.apk                  # or your own build
 ```
 
-Then open **BlackOut Cleaner** from the TV's apps, with Network debugging on.
+Then open **BlackOut Cleaner** from the TV's apps. The first time, tick **Always allow** on the "Allow USB debugging?" prompt.
+
+An APK you built yourself is signed with your own key, not the release key, so Android won't install one over the other: uninstall the app first to switch.
 
 ## Tests
 

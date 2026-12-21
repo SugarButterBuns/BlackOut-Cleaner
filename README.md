@@ -15,7 +15,22 @@ Debloat, privacy and ad blocking for Google TV, done from the TV itself with the
 - **Ad blocking:** AdGuard, DNSForge, Control D and more, set as the TV's Private DNS. It checks the internet still works and puts the old setting back if it doesn't.
 - **No PC or root needed after setup:** it uses the TV's own Network debugging.
 
-See **[cleaner/README.md](cleaner/README.md)** to build and install it.
+### Download and install
+
+No build needed: the ready-made APKs are on the **[Releases page](https://github.com/SugarButterBuns/BlackOut-Cleaner/releases/latest)**.
+
+1. **Pick the file for your TV.** `BlackOutCleaner-…-armeabi-v7a.apk` suits most Google TVs, since many run 32-bit Android even on a 64-bit chip. Use `…-arm64-v8a.apk` if `adb shell getprop ro.product.cpu.abilist` starts with `arm64-v8a`, or `…-universal.apk` if you're not sure.
+2. **On the TV:** **Settings → System → About**, press OK on **Android TV OS build** 7 times. Then go to **Settings → System → Developer options** and turn on **Network debugging**.
+3. **Install it** from a PC on the same network, with ADB ([Google's Platform-Tools](https://developer.android.com/tools/releases/platform-tools)), replacing `TV_IP` with your TV's IP address:
+   ```bash
+   adb connect TV_IP:5555
+   adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.0-armeabi-v7a.apk
+   ```
+   Any other way of sideloading an APK works too.
+4. **Open BlackOut Cleaner** on the TV. The first time, the TV asks **"Allow USB debugging?"**: tick **Always allow**, then **Allow**. From then on it needs no PC.
+5. **When you've finished,** turn Network debugging off: **Privacy → Network debugging → Turn off now**.
+
+Each release lists SHA-256 checksums in `SHA256SUMS.txt`. To build it yourself instead, see **[cleaner/README.md](cleaner/README.md)**.
 
 ## BlackOut Launcher
 
@@ -64,11 +79,11 @@ Google TV always sends the remote's Home button to its own launcher. On the test
 You need a Windows PC on the same network as the TV, and ADB ([Google's Platform-Tools](https://developer.android.com/tools/releases/platform-tools)).
 
 1. **On the TV:** **Settings → System → About**, press OK on **Android TV OS build** 7 times. Then go to **Settings → System → Developer options** and turn on **Network debugging** (or USB debugging).
-2. **Build the APK** (see the next section), or ask Claude Code to do it for you. (BlackOut Cleaner can do steps 3 and 4 for you instead.)
+2. **Get the APK:** download `BlackOutLauncher-….apk` from the **[Releases page](https://github.com/SugarButterBuns/BlackOut-Cleaner/releases/latest)**, or build it yourself (see the next section). Its screensaver is plain black; build it yourself to use your own picture. (BlackOut Cleaner can do steps 3 and 4 for you instead.)
 3. **Install and set it up**, replacing `TV_IP` with your TV's IP address:
    ```bash
    adb connect TV_IP:5555
-   adb -s TV_IP:5555 install -r launcher/out/BlackOutLauncher.apk
+   adb -s TV_IP:5555 install -r BlackOutLauncher-1.0.apk   # or launcher/out/BlackOutLauncher.apk if you built it
    adb -s TV_IP:5555 shell cmd package set-home-activity dev.blackhome.launcher/.HomeActivity
    adb -s TV_IP:5555 shell settings put secure enabled_accessibility_services dev.blackhome.launcher/.HomeKeyService
    adb -s TV_IP:5555 shell settings put secure accessibility_enabled 1
