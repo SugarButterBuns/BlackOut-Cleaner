@@ -4,10 +4,15 @@
 # By default it looks in ..\toolchain (what tools\get-toolchain.ps1 creates).
 # If you already have an Android SDK, point at it instead:
 #   .\build.ps1 -Jdk "C:\path\to\jdk-17" -BuildTools "$env:ANDROID_HOME\build-tools\34.0.0" -AndroidJar "$env:ANDROID_HOME\platforms\android-34\android.jar"
+#
+# -NoPicture leaves out your screensaver picture (res\raw\) and builds into
+# launcher\out-plain\ instead, so your own build in launcher\out\ is kept. BlackOut
+# Cleaner bundles this plain build, so a shared Cleaner never carries your picture.
 param(
     [string]$Jdk,
     [string]$BuildTools,
-    [string]$AndroidJar
+    [string]$AndroidJar,
+    [switch]$NoPicture
 )
 # Tools print notes on stderr; failures are caught with $LASTEXITCODE checks instead.
 $ErrorActionPreference = 'Continue'
@@ -24,12 +29,19 @@ foreach ($p in @("$Jdk\bin\javac.exe", "$BuildTools\aapt2.exe", $AndroidJar)) {
 $env:JAVA_HOME = $Jdk
 $env:PATH = "$Jdk\bin;$env:PATH"
 
-$out = Join-Path $here 'out'
+$out = Join-Path $here $(if ($NoPicture) { 'out-plain' } else { 'out' })
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force "$out\classes", "$out\gen", "$out\dex" | Out-Null
 
 # 1. Resources + manifest
-& "$BuildTools\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
+$res = "$here\res"
+if ($NoPicture) {
+    # A copy of res\ without raw\, where the picture lives.
+    $res = "$out\res"
+    Copy-Item -Recurse "$here\res" $res
+    Remove-Item -Recurse -Force "$res\raw" -ErrorAction SilentlyContinue
+}
+& "$BuildTools\aapt2.exe" compile --dir $res -o "$out\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
 & "$BuildTools\aapt2.exe" link -I $AndroidJar --manifest "$here\AndroidManifest.xml" -o "$out\unsigned.apk" `
     --java "$out\gen" --min-sdk-version 28 --target-sdk-version 34 --version-code 1 --version-name 1.0 "$out\res.zip"
 if ($LASTEXITCODE) { throw 'aapt2 link failed' }

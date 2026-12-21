@@ -10,6 +10,7 @@
         <package android:name="com.android.vending" />
         <package android:name="org.smarttube.beta" />
         <package android:name="com.stremio.one" />
+        <package android:name="dev.blackhome.cleaner" />
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>

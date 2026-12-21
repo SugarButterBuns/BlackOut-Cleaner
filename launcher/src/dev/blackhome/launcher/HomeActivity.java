@@ -31,6 +31,7 @@ public class HomeActivity extends Activity {
             "com.android.vending",   // Play Store
             "org.smarttube.beta",    // SmartTube beta
             "com.stremio.one",       // Stremio
+            "dev.blackhome.cleaner", // BlackOut Cleaner
     };
 
     private static final float FOCUS_SCALE = 1.05f;

@@ -1,5 +1,6 @@
 # Build output
 launcher/out/
+launcher/out-plain/
 
 # Your private signing key - never commit this
 launcher/signing/
