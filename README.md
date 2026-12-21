@@ -31,7 +31,7 @@ No build needed: the ready-made APKs are on the **[Releases page](https://github
 3. **Install it** from a PC on the same network, with ADB ([Google's Platform-Tools](https://developer.android.com/tools/releases/platform-tools)), replacing `TV_IP` with your TV's IP address:
    ```bash
    adb connect TV_IP:5555
-   adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.0-armeabi-v7a.apk
+   adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.1-armeabi-v7a.apk
    ```
    Any other way of sideloading an APK works too.
 4. **Open BlackOut Cleaner** on the TV. The first time, the TV asks **"Allow USB debugging?"**: tick **Always allow**, then **Allow**. From then on it needs no PC.
@@ -90,7 +90,7 @@ You need a Windows PC on the same network as the TV, and ADB ([Google's Platform
 3. **Install and set it up**, replacing `TV_IP` with your TV's IP address:
    ```bash
    adb connect TV_IP:5555
-   adb -s TV_IP:5555 install -r BlackOutLauncher-1.0.apk   # or launcher/out/BlackOutLauncher.apk if you built it
+   adb -s TV_IP:5555 install -r BlackOutLauncher-1.1.apk   # or launcher/out/BlackOutLauncher.apk if you built it
    adb -s TV_IP:5555 shell cmd package set-home-activity dev.blackhome.launcher/.HomeActivity
    adb -s TV_IP:5555 shell settings put secure enabled_accessibility_services dev.blackhome.launcher/.HomeKeyService
    adb -s TV_IP:5555 shell settings put secure accessibility_enabled 1

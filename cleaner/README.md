@@ -96,7 +96,7 @@ Turn on **Network debugging** on the TV (**Settings → System → Developer opt
 
 ```sh
 adb connect TV_IP:5555
-adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.0-armeabi-v7a.apk   # a downloaded release
+adb -s TV_IP:5555 install -r BlackOutCleaner-0.1.1-armeabi-v7a.apk   # a downloaded release
 adb -s TV_IP:5555 install -r out/BlackOutCleaner.apk                  # or your own build
 ```
 

@@ -68,7 +68,7 @@ pub fn build(opts: Options) -> Result<PathBuf> {
             .arg("--java")
             .arg(out.join("gen"))
             .args(["--min-sdk-version", "28", "--target-sdk-version", "34"])
-            .args(["--version-code", "1", "--version-name", "1.0"])
+            .args(["--version-code", "2", "--version-name", "1.1"])
             .arg(&res_zip),
         "aapt2 link",
     )?;
