@@ -1,6 +1,8 @@
 # BlackOut Cleaner
 
-A Google TV app, written in Rust, that cleans up the TV from the TV itself, using only the remote:
+A Google TV app, written in Rust, that cleans up the TV from the TV itself, using only the remote.
+
+![The Ad blocking tab, with DNSForge on and a test showing 2 of 2 ad domains blocked](../docs/cleaner-ad-blocking.png)
 
 | Tab | What it does |
 |---|---|
