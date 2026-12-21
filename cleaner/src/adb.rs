@@ -9,7 +9,7 @@
 //! little-endian header `command, arg0, arg1, data_length, data_check, magic`
 //! followed by `data_length` bytes. `magic` is `command ^ 0xffffffff`.
 
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,9 @@ impl AdbConnection {
         let stream = TcpStream::connect_timeout(&sock, Duration::from_secs(4))
             .with_context(|| format!("nothing is listening on {addr}"))?;
         stream.set_nodelay(true).ok();
+        // A frozen adbd that keeps the socket open must not block a write forever: the
+        // app is busy (every button ignored) until the command ends.
+        stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
 
         let mut conn = Self {
             stream,
@@ -215,7 +218,9 @@ impl AdbConnection {
     fn recv_until(&mut self, deadline: Instant) -> Result<Message> {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            bail!("the TV took too long to answer");
+            // An I/O error, so the worker drops the connection: the stream we gave up on
+            // is still open on adbd, and anything it sends later would be out of step.
+            return Err(io::Error::new(ErrorKind::TimedOut, "the TV took too long to answer").into());
         }
         self.recv(left)
     }
@@ -228,11 +233,13 @@ impl AdbConnection {
             .context("no answer from the TV")?;
         let field = |i: usize| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap());
         let (command, arg0, arg1, len, magic) = (field(0), field(1), field(2), field(3), field(5));
+        // Either would leave us out of step with adbd, so both are I/O errors too.
         if magic != command ^ 0xffff_ffff {
-            bail!("garbled message from the TV");
+            return Err(io::Error::new(ErrorKind::InvalidData, "garbled message from the TV").into());
         }
-        if len > 16 * 1024 * 1024 {
-            bail!("message from the TV is too large");
+        // adbd never sends more than the payload size we offered in CNXN.
+        if len > MAX_PAYLOAD {
+            return Err(io::Error::new(ErrorKind::InvalidData, "message from the TV is too large").into());
         }
         let mut data = vec![0u8; len as usize];
         self.stream

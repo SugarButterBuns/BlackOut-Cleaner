@@ -216,8 +216,9 @@ struct Dialog {
     cmds: Vec<Cmd>,
     /// 0 = confirm, 1 = cancel. Starts on Cancel so a stray OK changes nothing.
     focus: usize,
-    /// Confirming acts on the Bloatware selection, so it's cleared afterwards.
-    clears_selection: bool,
+    /// Packages to untick once confirmed. Removed apps untick themselves when the next
+    /// scan shows them gone, so one that failed to go stays ticked for another try.
+    untick: Vec<String>,
 }
 
 impl Dialog {
@@ -229,7 +230,7 @@ impl Dialog {
             tone,
             cmds,
             focus: 1,
-            clears_selection: false,
+            untick: Vec::new(),
         }
     }
 }
@@ -284,23 +285,31 @@ impl CleanerApp {
                     if let Conn::Failed(msg) = &c {
                         self.result = Some((false, msg.clone()));
                     }
+                    // A failed connect ends the command without a Busy(None).
+                    if matches!(c, Conn::Failed(_) | Conn::Disconnected) {
+                        self.busy = None;
+                    }
                     self.conn = c;
                 }
                 Event::Busy(b) => self.busy = b,
                 Event::Snapshot(s) => {
                     // Forget ticks on apps that are gone or can no longer be removed.
-                    self.selected.retain(|p| {
-                        s.apps.iter().any(|a| &a.package == p && a.removable() && a.state != AppState::Removed)
-                    });
+                    self.selected.retain(|p| s.apps.iter().any(|a| &a.package == p && can_tick(a)));
                     self.snap = Some(*s);
                 }
-                Event::Done { ok, message } => self.result = Some((ok, message)),
+                Event::Done { ok, message } => {
+                    log::info!("{}: {message}", if ok { "done" } else { "failed" });
+                    self.result = Some((ok, message));
+                }
             }
         }
     }
 
     fn send(&mut self, cmd: Cmd) {
         self.result = None;
+        // Busy straight away, not only once the worker says so, so a second quick press
+        // can't queue the same action twice.
+        self.busy.get_or_insert_with(|| "Working...".into());
         let _ = self.worker.tx.send(cmd);
     }
 
@@ -331,7 +340,14 @@ impl CleanerApp {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                    // Holding a button repeats it. Only the arrows may repeat: a held OK
+                    // or Back would confirm, cancel or quit by itself.
+                    egui::Event::Key { key, pressed: true, repeat, .. }
+                        if !*repeat
+                            || matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) =>
+                    {
+                        Some(*key)
+                    }
                     _ => None,
                 })
                 .collect()
@@ -353,11 +369,9 @@ impl CleanerApp {
             Key::ArrowLeft => d.focus = 0,
             Key::ArrowRight => d.focus = 1,
             Key::Enter | Key::Space => {
-                let d = self.dialog.take().unwrap();
+                let Some(d) = self.dialog.take() else { return };
                 if d.focus == 0 {
-                    if d.clears_selection {
-                        self.selected.clear();
-                    }
+                    self.selected.retain(|p| !d.untick.contains(p));
                     for c in d.cmds {
                         self.send(c);
                     }
@@ -541,12 +555,15 @@ impl CleanerApp {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         if let Some(b) = &self.busy {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(20.0).color(WARN));
-                ui.label(RichText::new(b).size(18.0).color(WARN));
-            });
+            // Dots that step every 0.4 s, instead of a spinner: a spinner redraws the whole
+            // screen every frame, which slows a weak TV down while it scans.
+            let dots = (ui.input(|i| i.time) / 0.4) as usize % 4;
+            let text = format!("{}{}", b.trim_end_matches('.'), ".".repeat(dots));
+            ui.label(RichText::new(text).size(18.0).color(WARN));
         } else if let Some((ok, msg)) = &self.result {
-            ui.label(RichText::new(msg).size(17.0).color(if *ok { GOOD } else { DANGER }));
+            // A long failure list (one line per app) would push the page off the screen;
+            // the full text is in the log.
+            ui.label(RichText::new(clip_lines(msg, 4)).size(17.0).color(if *ok { GOOD } else { DANGER }));
         }
         ui.add_space(4.0);
         ui.label(
@@ -572,7 +589,8 @@ impl CleanerApp {
                         ui.set_max_width(720.0);
                         ui.label(RichText::new(&d.title).size(26.0).color(Color32::WHITE));
                         ui.add_space(10.0);
-                        ui.label(RichText::new(&d.body).size(18.0).color(TEXT));
+                        // Kept short enough that the buttons below always fit on screen.
+                        ui.label(RichText::new(clip_lines(&d.body, 18)).size(18.0).color(TEXT));
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             if draw_button(ui, &d.confirm, d.tone, d.focus == 0, 220.0).clicked() {
@@ -598,8 +616,9 @@ impl eframe::App for CleanerApp {
         self.poll_worker();
         self.handle_keys(&ctx);
         self.draw(ui);
-        if self.busy.is_some() || matches!(self.conn, Conn::Connecting | Conn::WaitingForApproval) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        // The worker wakes the UI after every event, so only the busy dots need a timer.
+        if self.busy.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
     }
 }
@@ -642,10 +661,21 @@ fn setup_style(ctx: &egui::Context) {
         v.widgets.active.bg_stroke = Stroke::NONE;
         style.interaction.selectable_labels = false;
         style.animation_time = 0.0; // no animations, like the launcher
+        style.scroll_animation = egui::style::ScrollAnimation::none(); // nor for scrolling
     });
 }
 
 // ---------------------------------------------------------------- shared pieces
+
+/// `text` cut to its first `max` lines, saying how many more there were.
+fn clip_lines(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    let total = text.lines().count();
+    if total <= max {
+        return text.into();
+    }
+    let kept: Vec<&str> = text.lines().take(max - 1).collect();
+    format!("{}\n(and {} more lines)", kept.join("\n"), total - (max - 1)).into()
+}
 
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
@@ -783,7 +813,7 @@ fn overview_connected(ui: &mut egui::Ui, nav: &mut Nav, s: &Snapshot, actions: &
         .filter(|a| matches!(a.verdict, Verdict::Recommended | Verdict::Optional | Verdict::Suspected))
         .map(|a| a.rss_kb)
         .sum();
-    let removed = s.apps.iter().filter(|a| a.state != AppState::Installed).count();
+    let removed = s.apps.iter().filter(|a| restorable(a)).count();
 
     heading(ui, &format!("{} {} · Android {}", s.device.maker, s.device.model, s.device.android));
     para(ui, &format!("Scanned {} packages, including system ones.", s.apps.len()));
@@ -953,13 +983,13 @@ fn can_tick(app: &App) -> bool {
 
 fn app_card(ui: &mut egui::Ui, nav: &mut Nav, app: &App, selected: &mut BTreeSet<String>, actions: &mut Vec<Action>) {
     let tick = can_tick(app);
-    let buttons = if !app.removable() {
-        0
-    } else {
-        match app.state {
-            AppState::Removed => 1,
-            _ => 3,
-        }
+    let buttons = match app.state {
+        // Protected apps get one button that does nothing: the remote moves (and so
+        // scrolls) only between buttons, and they're sorted last, so without one the
+        // list would stop above them.
+        _ if !app.removable() => 1,
+        AppState::Removed => 1,
+        _ => 3,
     };
     card(
         ui,
@@ -993,6 +1023,10 @@ fn app_card(ui: &mut egui::Ui, nav: &mut Nav, app: &App, selected: &mut BTreeSet
                         selected.insert(app.package.clone());
                     }
                 }
+            }
+            if !app.removable() {
+                nav.button(ui, "Kept", Tone::Normal);
+                return;
             }
             match app.state {
                 AppState::Removed => {
@@ -1082,7 +1116,7 @@ fn remove_many_dialog(apps: &[&App]) -> Dialog {
     } else {
         ""
     };
-    let mut d = Dialog::new(
+    Dialog::new(
         format!("Remove {} apps?", apps.len()),
         format!(
             "{}\n\nApps that came with the TV are uninstalled for its user and can be brought back from the Restore tab.{caution}",
@@ -1091,9 +1125,7 @@ fn remove_many_dialog(apps: &[&App]) -> Dialog {
         "Remove all",
         Tone::Danger,
         vec![Cmd::Run { label: format!("Removing {} apps", apps.len()), commands }],
-    );
-    d.clears_selection = true;
-    d
+    )
 }
 
 fn disable_many_dialog(apps: &[&App]) -> Dialog {
@@ -1108,7 +1140,8 @@ fn disable_many_dialog(apps: &[&App]) -> Dialog {
         Tone::Normal,
         vec![Cmd::Run { label: format!("Disabling {} apps", apps.len()), commands }],
     );
-    d.clears_selection = true;
+    // Disabled apps can still be ticked (to remove them next), so untick them here.
+    d.untick = apps.iter().map(|a| a.package.clone()).collect();
     d
 }
 
@@ -1154,7 +1187,7 @@ fn check_card(ui: &mut egui::Ui, nav: &mut Nav, check: &Check, actions: &mut Vec
                     let topic = check.title.trim_end_matches(": on").trim_end_matches(": off");
                     let label = format!("{topic} - {}", fix.label.to_lowercase());
                     let cmd = if fix.opens_screen {
-                        Cmd::Open { label: fix.label.clone(), command: fix.commands.concat() }
+                        Cmd::Open { label: fix.label.clone(), command: fix.commands.join("; ") }
                     } else {
                         Cmd::Run { label, commands: fix.commands.clone() }
                     };
@@ -1319,12 +1352,13 @@ fn launcher_tab(ui: &mut egui::Ui, nav: &mut Nav, s: &Snapshot, actions: &mut Ve
 
 // ---------------------------------------------------------------- Restore
 
+/// Removed or disabled apps that came with the TV: what the Restore tab lists.
+fn restorable(app: &App) -> bool {
+    app.system && app.state != AppState::Installed
+}
+
 fn restore(ui: &mut egui::Ui, nav: &mut Nav, s: &Snapshot, actions: &mut Vec<Action>) {
-    let apps: Vec<&App> = s
-        .apps
-        .iter()
-        .filter(|a| a.state != AppState::Installed && a.system)
-        .collect();
+    let apps: Vec<&App> = s.apps.iter().filter(|a| restorable(a)).collect();
     para(ui, "Apps that came with the TV and were removed or disabled, by this app or any other way. \
               Restoring puts back the factory version; updates come back from the Play Store.");
     if apps.is_empty() {

@@ -2,6 +2,7 @@ package dev.blackhome.launcher;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -20,6 +21,9 @@ import android.widget.LinearLayout;
 import android.widget.TextClock;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Pure black home screen: date and time top center, a fixed row of apps.
  * No animations, no highlights. The focused app's icon is drawn 5% larger.
@@ -37,7 +41,9 @@ public class HomeActivity extends Activity {
     private static final float FOCUS_SCALE = 1.05f;
 
     private LinearLayout row;
-    private TextClock clock;
+    private int width;
+    /** The packages whose tiles are showing, to spot installs and uninstalls. */
+    private List<String> shown = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -47,6 +53,7 @@ public class HomeActivity extends Activity {
 
     private void build() {
         int w = getResources().getDisplayMetrics().widthPixels;   // 1920 on this TV
+        width = w;
         int margin = Math.round(w * 0.035f);
 
         FrameLayout root = new FrameLayout(this);
@@ -55,7 +62,7 @@ public class HomeActivity extends Activity {
         root.setClipToPadding(false);
 
         // Date and time, top center.
-        clock = new TextClock(this);
+        TextClock clock = new TextClock(this);
         clock.setFormat12Hour("EEE, MMM d, yyyy   h:mm a");
         clock.setFormat24Hour("EEE, MMM d, yyyy   HH:mm");
         clock.setTextColor(0xFFD9D9D9);
@@ -90,8 +97,31 @@ public class HomeActivity extends Activity {
         if (row.getChildCount() > 0) row.getChildAt(0).requestFocus();
     }
 
+    /** The apps from APPS that are installed and can be opened, in order. */
+    private List<String> installedApps() {
+        PackageManager pm = getPackageManager();
+        List<String> found = new ArrayList<>();
+        for (String pkg : APPS) {
+            if (launchIntent(pm, pkg) != null) found.add(pkg);
+        }
+        return found;
+    }
+
+    private static Intent launchIntent(PackageManager pm, String pkg) {
+        Intent launch = pm.getLeanbackLaunchIntentForPackage(pkg);
+        return launch != null ? launch : pm.getLaunchIntentForPackage(pkg);
+    }
+
+    /** Rebuilds the row if an app was installed or removed since it was built. */
+    private void refreshApps() {
+        if (installedApps().equals(shown)) return;
+        fillApps(width);
+        if (row.getChildCount() > 0) row.getChildAt(0).requestFocus();
+    }
+
     private void fillApps(int w) {
         row.removeAllViews();
+        shown = new ArrayList<>();
         PackageManager pm = getPackageManager();
         int bw = Math.round(w * 0.16f);            // banner 16:9
         int bh = Math.round(bw * 9f / 16f);
@@ -99,8 +129,7 @@ public class HomeActivity extends Activity {
         float radius = bh * 0.14f;
 
         for (String pkg : APPS) {
-            Intent launch = pm.getLeanbackLaunchIntentForPackage(pkg);
-            if (launch == null) launch = pm.getLaunchIntentForPackage(pkg);
+            Intent launch = launchIntent(pm, pkg);
             if (launch == null) continue;   // not installed or disabled
 
             Drawable art;
@@ -153,6 +182,7 @@ public class HomeActivity extends Activity {
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             if (row.getChildCount() > 0) tlp.leftMargin = gap;
             row.addView(tile, tlp);
+            shown.add(pkg);
         }
     }
 
@@ -168,13 +198,18 @@ public class HomeActivity extends Activity {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
             startActivity(i, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
-        } catch (Exception ignored) { }
+        } catch (ActivityNotFoundException | SecurityException e) {
+            refreshApps();   // most likely uninstalled since the row was built
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         overridePendingTransition(0, 0);
+        // The launcher stays open for days, so apps installed or removed meanwhile
+        // (from the Play Store, say) are picked up here, each time it comes back.
+        refreshApps();
     }
 
     @Override

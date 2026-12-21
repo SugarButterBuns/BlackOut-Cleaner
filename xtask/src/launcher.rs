@@ -18,6 +18,8 @@ use crate::zip;
 pub struct Options {
     pub no_picture: bool,
     pub jdk: Option<PathBuf>,
+    /// The Android SDK to take build-tools and android.jar from, if not given directly.
+    pub sdk: Option<PathBuf>,
     pub build_tools: Option<PathBuf>,
     pub android_jar: Option<PathBuf>,
 }
@@ -26,8 +28,7 @@ pub struct Options {
 pub fn build(opts: Options) -> Result<PathBuf> {
     let root = tools::repo_root();
     let here = root.join("launcher");
-    let (jdk, build_tools, android_jar) =
-        find_tools(&root, opts.jdk, opts.build_tools, opts.android_jar)?;
+    let (jdk, build_tools, android_jar) = find_tools(&root, &opts)?;
     let env = Env::new(jdk)?;
 
     let out = here.join(if opts.no_picture { "out-plain" } else { "out" });
@@ -115,12 +116,7 @@ pub fn build(opts: Options) -> Result<PathBuf> {
 
 /// JDK 17, build-tools and the API 34 android.jar: the ones given, else what
 /// `cargo xtask toolchain` downloaded into toolchain/, else JAVA_HOME and the Android SDK.
-fn find_tools(
-    root: &Path,
-    jdk: Option<PathBuf>,
-    build_tools: Option<PathBuf>,
-    android_jar: Option<PathBuf>,
-) -> Result<(PathBuf, PathBuf, PathBuf)> {
+fn find_tools(root: &Path, opts: &Options) -> Result<(PathBuf, PathBuf, PathBuf)> {
     let toolchain = root.join("toolchain");
     // Subfolders of toolchain/, in name order.
     let downloaded: Vec<PathBuf> = match fs::read_dir(&toolchain) {
@@ -135,13 +131,16 @@ fn find_tools(
         }
         Err(_) => Vec::new(),
     };
-    // A downloaded JDK: jdk-*/ on Windows and Linux, jdk-*/Contents/Home on macOS.
+    // A downloaded JDK: jdk-*/ on Windows and Linux, jdk-*/Contents/Home on macOS. The
+    // newest wins if an older download is still there.
     let downloaded_jdk = downloaded
         .iter()
         .filter(|d| {
             d.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with("jdk"))
         })
+        .max_by_key(|d| tools::version_key(&d.file_name().unwrap_or_default().to_string_lossy()))
+        .into_iter()
         .flat_map(|d| [d.clone(), d.join("Contents").join("Home")])
         .find(|d| bin(&d.join("bin"), "javac").is_ok());
     let downloaded_build_tools = downloaded.iter().find(|d| bin(d, "aapt2").is_ok()).cloned();
@@ -150,16 +149,19 @@ fn find_tools(
         .map(|d| d.join("android.jar"))
         .find(|j| j.is_file());
 
-    let jdk = match jdk.or(downloaded_jdk) {
-        Some(jdk) => jdk,
-        None => tools::jdk(None)?,
+    let jdk = match opts.jdk.clone() {
+        Some(jdk) => tools::jdk(Some(jdk))?,
+        None => match downloaded_jdk {
+            Some(jdk) => jdk,
+            None => tools::jdk(None)?,
+        },
     };
-    let sdk = || tools::android_sdk(None);
-    let build_tools = match build_tools.or(downloaded_build_tools) {
+    let sdk = || tools::android_sdk(opts.sdk.clone());
+    let build_tools = match opts.build_tools.clone().or(downloaded_build_tools) {
         Some(dir) => dir,
         None => tools::newest_version_dir(&sdk()?.join("build-tools"))?,
     };
-    let android_jar = match android_jar.or(downloaded_jar) {
+    let android_jar = match opts.android_jar.clone().or(downloaded_jar) {
         Some(jar) => jar,
         None => sdk()?
             .join("platforms")

@@ -70,7 +70,8 @@ cargo xtask cleaner --emulator    # also x86_64, for the Android emulator
 
 The build also builds BlackOut Launcher for the Launcher tab, with `--no-picture`: the
 launcher inside the Cleaner always has a plain black screensaver, never your own picture
-from `launcher/res/raw/`. The build stops if a picture somehow ends up in it.
+from `launcher/res/raw/`. The build stops if a picture somehow ends up in it, and if the
+launcher doesn't build, since the Launcher tab would then have nothing to install.
 
 The build makes one APK per CPU type plus one with all of them, in `out/`:
 

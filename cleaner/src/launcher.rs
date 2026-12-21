@@ -75,8 +75,19 @@ pub fn install(sh: &mut dyn Shell, apk: &[u8]) -> Result<Vec<String>> {
     }
     log.push("Installed BlackOut Launcher".to_string());
 
-    sh.sh(&format!("cmd package set-home-activity {HOME_ACTIVITY}"))?;
-    log.push("Set it as the Home app".to_string());
+    // `set-home-activity` prints "Success" or "Error: ...". Where it fails, Android 10+
+    // can still be told through its Home role, which prints nothing when it works.
+    let home = sh.sh(&format!(
+        "out=$(cmd package set-home-activity {HOME_ACTIVITY} 2>&1); echo \"$out\"; \
+         case \"$out\" in *Success*) ;; *) cmd role add-role-holder --user 0 android.app.role.HOME {PACKAGE} 0 2>&1 \
+           && echo 'Success (Home role)';; esac"
+    ))?;
+    if home.contains("Success") {
+        log.push("Set it as the Home app".to_string());
+    } else {
+        log::warn!("setting the Home app failed: {}", home.trim());
+        log.push("Couldn't make it the default Home app; its Home-button service still opens it".to_string());
+    }
 
     let current = scan::parse_service_list(&sh.sh("settings get secure enabled_accessibility_services")?);
     let mut keep: Vec<&str> = current

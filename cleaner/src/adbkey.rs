@@ -31,18 +31,29 @@ impl AdbKey {
     /// The key must stay the same between runs: it's what the TV remembered when the
     /// user chose "Always allow". A new key means a new prompt on the TV.
     pub fn load_or_create(path: &Path) -> Result<Self> {
-        if let Ok(der) = std::fs::read(path) {
-            if let Ok(key) = PrivateKey::from_pkcs8_der(&der) {
-                return Ok(Self { key });
+        match std::fs::read(path) {
+            Ok(der) => match PrivateKey::from_pkcs8_der(&der) {
+                // adbd only takes 2048-bit keys; another size could never log in.
+                Ok(key) if key.size() == MODULUS_BYTES => return Ok(Self { key }),
+                _ => log::warn!("ADB key at {} is unusable; making a new one", path.display()),
+            },
+            // Only a missing file means "first run". Any other error (say, a permission
+            // problem) must not replace the key the TV already trusts.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("reading the ADB key at {}", path.display()));
             }
-            log::warn!("ADB key at {} is unreadable; making a new one", path.display());
         }
         let key = Self::generate()?;
         let der = key.key.to_pkcs8_der().context("encoding the ADB key")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        std::fs::write(path, der.as_bytes())
+        // Write a temporary file and rename it over the real one: a rename is atomic, so
+        // a crash halfway through never leaves a half-written key behind.
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, der.as_bytes())
+            .and_then(|()| std::fs::rename(&tmp, path))
             .with_context(|| format!("saving the ADB key to {}", path.display()))?;
         Ok(key)
     }

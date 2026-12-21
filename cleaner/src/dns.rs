@@ -17,6 +17,8 @@ pub struct Provider {
     pub name: &'static str,
     pub host: &'static str,
     pub blocks: &'static str,
+    /// False for a resolver that only filters malware, so its test expects ads through.
+    pub blocks_ads: bool,
 }
 
 pub static PROVIDERS: &[Provider] = &[
@@ -24,27 +26,32 @@ pub static PROVIDERS: &[Provider] = &[
         name: "AdGuard DNS",
         host: "dns.adguard-dns.com",
         blocks: "Ads, trackers and phishing. Fast, with servers worldwide.",
+        blocks_ads: true,
     },
     // Replaces Mullvad, whose public DNS shut down on 2026-11-02.
     Provider {
         name: "DNSForge",
         host: "dnsforge.de",
         blocks: "Ads, trackers and malware. No logs; run independently in Germany, so a little slower.",
+        blocks_ads: true,
     },
     Provider {
         name: "Control D Ads & Tracking",
         host: "p2.freedns.controld.com",
         blocks: "Ads, trackers and malware.",
+        blocks_ads: true,
     },
     Provider {
         name: "AdGuard Family",
         host: "family.adguard-dns.com",
         blocks: "Ads and trackers, plus adult sites, with Safe Search forced on.",
+        blocks_ads: true,
     },
     Provider {
         name: "Quad9",
         host: "dns.quad9.net",
         blocks: "Malware and phishing only. Doesn't block ads.",
+        blocks_ads: false,
     },
 ];
 
@@ -55,14 +62,16 @@ const CONNECTIVITY_DOMAIN: &str = "connectivitycheck.gstatic.com";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DnsStatus {
-    /// `off`, `opportunistic` (the default: encrypted if the network supports it) or `hostname`.
-    pub mode: String,
+    /// `off`, `opportunistic` (encrypted if the network supports it) or `hostname`.
+    /// `None` when it was never set, so the TV uses its own default; that's kept apart
+    /// from an explicit `opportunistic` so it can be put back exactly.
+    pub mode: Option<String>,
     pub host: Option<String>,
 }
 
 impl DnsStatus {
     pub fn active_host(&self) -> Option<&str> {
-        if self.mode == "hostname" { self.host.as_deref() } else { None }
+        if self.mode.as_deref() == Some("hostname") { self.host.as_deref() } else { None }
     }
     pub fn provider(&self) -> Option<&'static Provider> {
         let host = self.active_host()?;
@@ -73,11 +82,9 @@ impl DnsStatus {
 pub fn read_status(sh: &mut dyn Shell) -> Result<DnsStatus> {
     let out = sh.sh("settings get global private_dns_mode; settings get global private_dns_specifier")?;
     let mut lines = out.lines().map(str::trim);
-    let mode = match lines.next() {
-        Some("null") | Some("") | None => "opportunistic".to_string(),
-        Some(m) => m.to_string(),
-    };
-    let host = lines.next().filter(|h| *h != "null" && !h.is_empty()).map(str::to_string);
+    let mut value = || lines.next().filter(|v| *v != "null" && !v.is_empty()).map(str::to_string);
+    let mode = value();
+    let host = value();
     Ok(DnsStatus { mode, host })
 }
 
@@ -86,22 +93,45 @@ pub fn read_status(sh: &mut dyn Shell) -> Result<DnsStatus> {
 pub enum Lookup {
     Blocked,
     Resolved,
+    /// `ping` itself failed, so nothing is known about DNS.
+    Unknown,
 }
 
 /// Looks `domain` up through the TV's own resolver (which uses Private DNS), by asking
 /// `ping` for one packet. Only the address in its first line matters, not the reply.
 fn lookup(sh: &mut dyn Shell, domain: &str) -> Result<Lookup> {
     let out = sh.sh(&format!("ping -c 1 -W 1 {domain} 2>&1"))?;
-    Ok(parse_ping(&out))
+    let lookup = parse_ping(&out);
+    if lookup == Lookup::Unknown {
+        log::warn!("ping {domain} gave no answer about DNS: {}", out.trim());
+    }
+    Ok(lookup)
 }
 
+/// Reads `ping`'s first line: `PING host (address) ...` when the name resolved, or an
+/// error naming the lookup when it didn't. Blockers answer with an address like 0.0.0.0.
 pub fn parse_ping(out: &str) -> Lookup {
-    let first = out.lines().next().unwrap_or_default();
-    let ip = first.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(ip, _)| ip.trim());
-    match ip {
-        Some("0.0.0.0") | Some("::") | Some("127.0.0.1") | Some("::1") | None => Lookup::Blocked,
-        Some(_) => Lookup::Resolved,
+    let first = out.lines().next().unwrap_or_default().trim();
+    if let Some(rest) = first.strip_prefix("PING ") {
+        let ip = rest.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(ip, _)| ip.trim());
+        return match ip {
+            Some("0.0.0.0" | "::" | "127.0.0.1" | "::1") => Lookup::Blocked,
+            Some(_) => Lookup::Resolved,
+            None => Lookup::Unknown,
+        };
     }
+    let first = first.to_ascii_lowercase();
+    let lookup_failed = [
+        "unknown host",
+        "not known",
+        "no address associated",
+        "name resolution",
+        "bad address",
+    ]
+    .iter()
+    .any(|m| first.contains(m));
+    // Anything else (no permission to ping, say) says nothing about DNS.
+    if lookup_failed { Lookup::Blocked } else { Lookup::Unknown }
 }
 
 #[derive(Debug, Clone)]
@@ -124,14 +154,20 @@ impl TestResult {
 }
 
 pub fn test(sh: &mut dyn Shell) -> Result<TestResult> {
-    let internet_ok = lookup(sh, CONNECTIVITY_DOMAIN)? == Lookup::Resolved;
+    let ads_tested = AD_TEST_DOMAINS.len();
+    match lookup(sh, CONNECTIVITY_DOMAIN)? {
+        Lookup::Resolved => {}
+        Lookup::Blocked => return Ok(TestResult { internet_ok: false, ads_blocked: 0, ads_tested }),
+        // Blocked names would fail the same way, so the ad lookups wouldn't tell us anything.
+        Lookup::Unknown => bail!("this TV's `ping` doesn't work, so DNS can't be tested"),
+    }
     let mut ads_blocked = 0;
     for d in AD_TEST_DOMAINS {
         if lookup(sh, d)? == Lookup::Blocked {
             ads_blocked += 1;
         }
     }
-    Ok(TestResult { internet_ok, ads_blocked, ads_tested: AD_TEST_DOMAINS.len() })
+    Ok(TestResult { internet_ok: true, ads_blocked, ads_tested })
 }
 
 /// Whether the TV can open a connection to `host` on port 853, where Private DNS
@@ -144,12 +180,17 @@ pub enum Reach {
     Unknown,
 }
 
-/// Connects to `host:853` with toybox's `nc` (on every Android since 6). With stdin
-/// closed, `nc` exits 0 as soon as the connection opens, or 1 when `-w` runs out.
+/// Connects to `host:853` with toybox's `nc` (on every Android since 6). `nc` exits 1
+/// when `-w 5` runs out before the connection opens. Once it's open, `nc` waits for the
+/// server to hang up, which a server may never do, so `timeout` stops it after 10
+/// seconds: its exit code 124 then means "connected". (`timeout --help` fails even
+/// where `timeout` exists, so it's checked by running it.)
 pub fn reach(sh: &mut dyn Shell, host: &str) -> Result<Reach> {
     let out = sh.sh(&format!(
         "if toybox nc --help >/dev/null 2>&1; then \
-           if toybox nc -w 5 {host} 853 </dev/null >/dev/null 2>&1; then echo open; else echo blocked; fi; \
+           t=; timeout 1 true >/dev/null 2>&1 && t='timeout 10'; \
+           $t toybox nc -w 5 {host} 853 </dev/null >/dev/null 2>&1; \
+           case $? in 0|124) echo open;; *) echo blocked;; esac; \
          else echo unknown; fi"
     ))?;
     Ok(parse_reach(&out))
@@ -168,7 +209,7 @@ pub fn parse_reach(out: &str) -> Reach {
 /// never ends up without internet. A server the TV can't even connect to is caught
 /// before anything changes.
 pub fn enable(sh: &mut dyn Shell, host: &str) -> Result<TestResult> {
-    if !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    if !valid_host(host) {
         bail!("bad DNS host name");
     }
     if reach(sh, host)? == Reach::Blocked {
@@ -186,10 +227,17 @@ pub fn enable(sh: &mut dyn Shell, host: &str) -> Result<TestResult> {
     let mut result = None;
     for wait in [3, 4, 6] {
         sleep(Duration::from_secs(wait));
-        let r = test(sh)?;
-        if r.internet_ok {
-            result = Some(r);
-            break;
+        match test(sh) {
+            Ok(r) if r.internet_ok => {
+                result = Some(r);
+                break;
+            }
+            Ok(_) => {}
+            // Never leave the TV on a server that wasn't shown to work.
+            Err(e) => {
+                let _ = restore(sh, &before);
+                return Err(e.context("the previous DNS setting was put back"));
+            }
         }
     }
     match result {
@@ -204,26 +252,32 @@ pub fn enable(sh: &mut dyn Shell, host: &str) -> Result<TestResult> {
     }
 }
 
+/// Host names go into shell commands, so only plain names are accepted.
+fn valid_host(host: &str) -> bool {
+    !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
 pub fn disable(sh: &mut dyn Shell) -> Result<()> {
     sh.sh("settings put global private_dns_mode opportunistic")?;
     sh.sh("settings delete global private_dns_specifier")?;
     Ok(())
 }
 
+/// Puts back the setting `read_status` saw, as exactly as it can.
 fn restore(sh: &mut dyn Shell, s: &DnsStatus) -> Result<()> {
-    match &s.host {
-        Some(h) if h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') => {
-            sh.sh(&format!("settings put global private_dns_specifier {h}"))?;
-        }
-        _ => {
-            sh.sh("settings delete global private_dns_specifier")?;
-        }
-    }
-    let mode = match s.mode.as_str() {
-        "off" | "hostname" => s.mode.as_str(),
-        _ => "opportunistic",
+    let host = s.host.as_deref().filter(|h| valid_host(h));
+    match host {
+        Some(h) => sh.sh(&format!("settings put global private_dns_specifier {h}"))?,
+        None => sh.sh("settings delete global private_dns_specifier")?,
     };
-    sh.sh(&format!("settings put global private_dns_mode {mode}"))?;
+    match s.mode.as_deref() {
+        // Never set before: delete it again, so the TV goes back to its own default.
+        None => sh.sh("settings delete global private_dns_mode")?,
+        Some(mode @ "off") => sh.sh(&format!("settings put global private_dns_mode {mode}"))?,
+        // `hostname` without a usable host would leave the TV with no DNS at all.
+        Some("hostname") if host.is_some() => sh.sh("settings put global private_dns_mode hostname")?,
+        Some(_) => sh.sh("settings put global private_dns_mode opportunistic")?,
+    };
     Ok(())
 }
 
@@ -236,6 +290,28 @@ mod tests {
         assert_eq!(parse_ping("PING ad.doubleclick.net (0.0.0.0) 56(84) bytes of data."), Lookup::Blocked);
         assert_eq!(parse_ping("ping: unknown host ad.doubleclick.net"), Lookup::Blocked);
         assert_eq!(parse_ping("PING google.com (142.250.72.14) 56(84) bytes of data.\n"), Lookup::Resolved);
+        assert_eq!(parse_ping("ping: x.example: No address associated with hostname"), Lookup::Blocked);
+        // A broken ping says nothing about DNS.
+        assert_eq!(parse_ping("ping: socket: Operation not permitted"), Lookup::Unknown);
+        assert_eq!(parse_ping(""), Lookup::Unknown);
+    }
+
+    #[test]
+    fn status_keeps_an_unset_mode_apart() {
+        struct Out(&'static str);
+        impl Shell for Out {
+            fn sh(&mut self, _: &str) -> Result<String> {
+                Ok(self.0.into())
+            }
+            fn install_apk(&mut self, _: &[u8]) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let unset = read_status(&mut Out("null\nnull\n")).unwrap();
+        assert_eq!(unset, DnsStatus { mode: None, host: None });
+        let set = read_status(&mut Out("hostname\ndnsforge.de\n")).unwrap();
+        assert_eq!(set.active_host(), Some("dnsforge.de"));
+        assert_eq!(set.provider().map(|p| p.name), Some("DNSForge"));
     }
 
     #[test]
@@ -249,7 +325,7 @@ mod tests {
     #[test]
     fn hosts_are_valid() {
         for p in PROVIDERS {
-            assert!(p.host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+            assert!(valid_host(p.host));
         }
     }
 }

@@ -41,12 +41,12 @@ impl Default for Options {
 
 pub fn build(mut opts: Options) -> Result<()> {
     let here = tools::repo_root().join("cleaner");
-    let sdk = tools::android_sdk(opts.sdk)?;
+    let sdk = tools::android_sdk(opts.sdk.clone())?;
     let build_tools = tools::newest_version_dir(&sdk.join("build-tools"))?;
     let platform = newest_platform(&sdk.join("platforms"))?;
     let ndk = tools::newest_version_dir(&sdk.join("ndk"))
         .context("no Android NDK: install it from Android Studio's SDK Manager")?;
-    let mut env = Env::new(tools::jdk(opts.jdk)?)?;
+    let mut env = Env::new(tools::jdk(opts.jdk.clone())?)?;
     env.set("ANDROID_HOME", &sdk);
     env.set("ANDROID_NDK_HOME", &ndk);
 
@@ -76,30 +76,27 @@ pub fn build(mut opts: Options) -> Result<()> {
         "cargo ndk build",
     )?;
 
-    // 2. Bundle the launcher, always without a screensaver picture.
-    match launcher::build(launcher::Options {
+    // 2. Bundle the launcher, always without a screensaver picture. Without it the
+    // Launcher tab couldn't install anything, so a failed launcher build stops here.
+    let apk = launcher::build(launcher::Options {
         no_picture: true,
+        jdk: opts.jdk.clone(),
+        sdk: Some(sdk.clone()),
         ..Default::default()
-    }) {
-        Ok(apk) => {
-            let archive = zip::Archive::open(&apk)?;
-            if archive
-                .entries
-                .iter()
-                .any(|e| e.name.starts_with("res/raw/"))
-            {
-                bail!(
-                    "{} has a screensaver picture in it; it must not be bundled",
-                    apk.display()
-                );
-            }
-            fs::copy(&apk, assets.join("BlackOutLauncher.apk"))?;
-        }
-        Err(e) => eprintln!(
-            "warning: the launcher didn't build, so the Launcher tab won't be able to install it: {e:#}\n\
-             Run `cargo xtask launcher --no-picture` to see why."
-        ),
+    })
+    .context("building BlackOut Launcher for the Launcher tab")?;
+    let archive = zip::Archive::open(&apk)?;
+    if archive
+        .entries
+        .iter()
+        .any(|e| e.name.starts_with("res/raw/"))
+    {
+        bail!(
+            "{} has a screensaver picture in it; it must not be bundled",
+            apk.display()
+        );
     }
+    fs::copy(&apk, assets.join("BlackOutLauncher.apk"))?;
 
     // 3. Resources, manifest and assets.
     let aapt2 = bin(&build_tools, "aapt2")?;

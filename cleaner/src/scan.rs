@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::catalog::{self, Entry, Kind, Signals, Verdict};
 use crate::dns;
@@ -188,6 +188,11 @@ pub fn scan_apps(sh: &mut dyn Shell) -> Result<Vec<App>> {
     let installed: HashSet<String> = parse_package_list(&sh.sh("pm list packages --user 0")?).into_iter().collect();
     let disabled: HashSet<String> = parse_package_list(&sh.sh("pm list packages -d --user 0")?).into_iter().collect();
     let system: HashSet<String> = parse_package_list(&sh.sh("pm list packages -s -u")?).into_iter().collect();
+    // Every TV has hundreds of factory packages. An empty list means `pm` failed, and
+    // then every package would look user-installed and lose its protection.
+    if system.is_empty() {
+        bail!("the TV didn't list its system apps, so nothing could be judged safely");
+    }
     let rss = parse_ps(&sh.sh("ps -A -o RSS,NAME")?);
     let details = parse_package_details(&sh.sh(
         "dumpsys package packages | grep -E '^  Package \\[|^Hidden system packages|^    (appId|userId|sharedUser|codePath|flags)='",
@@ -251,7 +256,7 @@ pub fn parse_package_details(out: &str) -> HashMap<String, Details> {
 
 /// Packages named by the keyboard, accessibility, screensaver and role settings.
 pub fn parse_in_use(out: &str) -> HashSet<String> {
-    out.split(|c: char| c.is_whitespace() || c == ':' || c == ';')
+    out.split(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | ','))
         .filter_map(|item| item.split('/').next())
         .filter(|p| p.contains('.') && catalog::is_valid_package_name(p))
         .map(str::to_string)
@@ -278,8 +283,15 @@ fn build_apps(
             } else {
                 AppState::Installed
             };
-            let is_system = system.contains(&package);
             let d = details.get(&package);
+            // The factory list, backed up by where the code lives: anything on a read-only
+            // partition came with the TV, whatever `pm` said.
+            let is_system = system.contains(&package)
+                || d.and_then(|d| d.code_path.as_deref()).is_some_and(|path| {
+                    ["/system/", "/system_ext/", "/product/", "/vendor/", "/odm/", "/apex/"]
+                        .iter()
+                        .any(|root| path.starts_with(root))
+                });
             let signals = Signals {
                 system: is_system,
                 persistent: d.is_some_and(|d| d.persistent),
@@ -296,13 +308,14 @@ fn build_apps(
                 system: is_system,
                 rss_kb: rss.get(&package).copied().unwrap_or(0),
                 verdict: judgement.verdict,
-                entry: catalog::lookup(&package),
+                entry: judgement.entry,
                 about: judgement.about,
                 package,
             }
         })
         .collect();
-    apps.sort_by(|a, b| a.verdict.cmp(&b.verdict).then_with(|| a.name().cmp(&b.name())));
+    // `name()` builds a String, so it's worked out once per app, not once per comparison.
+    apps.sort_by_cached_key(|a| (a.verdict, a.name()));
     apps
 }
 
@@ -331,14 +344,34 @@ pub fn parse_ps(out: &str) -> HashMap<String, u64> {
 // ---------------------------------------------------------------- privacy
 
 fn privacy_checks(sh: &mut dyn Shell, apps: &[App], checks: &mut Vec<Check>) -> Result<()> {
-    // 1. Tracking apps (ACR and friends) still installed.
+    // 1. Tracking apps (ACR and friends) still installed. Only factory apps: removing
+    // one for the TV's user keeps it on the system partition, so the Restore tab can
+    // bring it back. The one-click fix takes only known trackers that are safe to remove
+    // (Recommended); the rest are named, to be checked in the Bloatware tab first.
+    let present = |a: &&App| a.system && a.state != AppState::Removed && a.removable();
     let trackers: Vec<&App> = apps
         .iter()
-        .filter(|a| a.state != AppState::Removed)
-        .filter(|a| a.removable())
-        .filter(|a| a.kind() == Some(Kind::Tracking) || a.verdict == Verdict::Suspected)
+        .filter(present)
+        .filter(|a| a.kind() == Some(Kind::Tracking) && a.verdict == Verdict::Recommended)
         .collect();
-    checks.push(if trackers.is_empty() {
+    let to_check: Vec<&App> = apps
+        .iter()
+        .filter(present)
+        .filter(|a| {
+            (a.kind() == Some(Kind::Tracking) && a.verdict != Verdict::Recommended)
+                || a.verdict == Verdict::Suspected
+        })
+        .collect();
+    let check_first = if to_check.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = to_check.iter().map(|a| a.name()).collect();
+        format!(
+            " Check these in the Bloatware tab before removing them: {}.",
+            names.join(", ")
+        )
+    };
+    checks.push(if trackers.is_empty() && to_check.is_empty() {
         Check {
             section: "Tracking apps",
             title: "No known tracking apps found".into(),
@@ -346,16 +379,24 @@ fn privacy_checks(sh: &mut dyn Shell, apps: &[App], checks: &mut Vec<Check>) -> 
             status: Status::Good,
             fixes: vec![],
         }
-    } else {
-        let names: Vec<String> = trackers.iter().map(|a| format!("{} ({})", a.name(), a.package)).collect();
-        let mut commands = Vec::new();
-        for a in &trackers {
-            commands.extend(remove_commands(a));
-        }
+    } else if trackers.is_empty() {
         Check {
             section: "Tracking apps",
-            title: format!("{} tracking or suspected tracking app(s) installed", trackers.len()),
-            detail: format!("{}. ACR apps report what's on your screen to advertisers.", names.join(", ")),
+            title: format!("{} app(s) that may track you", to_check.len()),
+            detail: format!("Not known for sure.{check_first}"),
+            status: Status::Info,
+            fixes: vec![],
+        }
+    } else {
+        let names: Vec<String> = trackers.iter().map(|a| format!("{} ({})", a.name(), a.package)).collect();
+        let commands = trackers.iter().flat_map(|a| remove_commands(a)).collect();
+        Check {
+            section: "Tracking apps",
+            title: format!("{} tracking app(s) installed", trackers.len()),
+            detail: format!(
+                "{}. ACR apps report what's on your screen to advertisers.{check_first}",
+                names.join(", ")
+            ),
             status: Status::Concern,
             fixes: vec![Fix { label: "Remove them".into(), commands, opens_screen: false, confirm: Some(format!(
                 "Remove these apps for this TV's user?\n\n{}\n\nYou can bring them back from the Restore tab.",
@@ -540,6 +581,15 @@ fn toggle_check(section: &'static str, title: &str, detail: &str, on: bool, off_
     }
 }
 
+/// The runtime permissions the privacy check looks for.
+const PERMISSIONS: &[&str] = &[
+    "RECORD_AUDIO",
+    "CAMERA",
+    "ACCESS_FINE_LOCATION",
+    "ACCESS_COARSE_LOCATION",
+    "ACCESS_BACKGROUND_LOCATION",
+];
+
 fn permission_label(permission: &str) -> &'static str {
     match permission {
         "RECORD_AUDIO" => "microphone",
@@ -620,6 +670,11 @@ pub fn parse_permission_grants(out: &str) -> Vec<Grant> {
         let line = trimmed;
         let Some(perm) = line.strip_prefix("android.permission.") else { continue };
         let Some((perm, rest)) = perm.split_once(':') else { continue };
+        // Only the permissions asked for: the name goes into a `pm revoke` command, and an
+        // app can declare a permission with any name it likes.
+        if !PERMISSIONS.contains(&perm) {
+            continue;
+        }
         if !rest.contains("granted=true") {
             continue;
         }
@@ -710,9 +765,17 @@ pub fn restore_commands(app: &App) -> Vec<String> {
 }
 
 /// True if a `pm` command's output means it worked.
+///
+/// Errors are recognised by how a line starts, not by words anywhere in it: success
+/// messages repeat the package name, and `com.foo.errorlog` mustn't read as an error.
 pub fn pm_succeeded(command: &str, output: &str) -> bool {
     let out = output.to_ascii_lowercase();
-    if out.contains("exception") || out.contains("failure") || out.contains("error") || out.contains("unknown package") {
+    let failed = out.lines().map(str::trim_start).any(|line| {
+        ["failure", "error", "exception", "java.", "unknown package", "/system/bin/sh:"]
+            .iter()
+            .any(|start| line.starts_with(start))
+    });
+    if failed {
         return false;
     }
     if command.starts_with("pm uninstall") || command.starts_with("cmd package install-existing") {
@@ -876,6 +939,12 @@ mod tests {
         assert!(!pm_succeeded("pm uninstall --user 0 x", "Failure [not installed for 0]"));
         assert!(pm_succeeded("cmd package install-existing --user 0 x", "Package x installed for user: 0"));
         assert!(pm_succeeded("settings put global a 0", ""));
+        // The package name is part of the success message.
+        assert!(pm_succeeded("cmd package install-existing --user 0 com.x.errorlog", "Package com.x.errorlog installed for user: 0"));
+        assert!(pm_succeeded("pm enable --user 0 com.x.failure", "Package com.x.failure new state: enabled"));
+        assert!(!pm_succeeded("pm enable --user 0 x", "Exception occurred while executing 'enable':\njava.lang.IllegalArgumentException: Unknown package: x"));
+        assert!(!pm_succeeded("am start -a x", "Error: Activity not started, unable to resolve Intent"));
+        assert!(!pm_succeeded("x", "/system/bin/sh: x: inaccessible or not found"));
     }
 
     #[test]

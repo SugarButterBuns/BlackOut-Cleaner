@@ -17,9 +17,6 @@ public class HomeKeyService extends AccessibilityService {
 
     private static final String GTV_LAUNCHER = "com.google.android.apps.tv.launcherx";
 
-    /** True while the last screen Google TV's launcher showed was its home screen. */
-    private boolean gtvHomeShowing;
-
     @Override
     protected void onServiceConnected() {
         // Runs at boot and after an update: make sure we start on BlackOut Launcher.
@@ -39,19 +36,14 @@ public class HomeKeyService extends AccessibilityService {
         CharSequence pkg = e.getPackageName();
         if (pkg == null || !GTV_LAUNCHER.contentEquals(pkg)) return;
 
-        if (e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            CharSequence cls = e.getClassName();
-            gtvHomeShowing = cls != null && cls.toString().endsWith("home.HomeActivity");
-            if (gtvHomeShowing) goHome();
-        } else if (gtvHomeShowing) {
-            // Google TV home is somehow still on screen (Home pressed again while it
-            // was already in front, so no new window event): any activity on it sends us home.
-            goHome();
-        }
+        // Only window changes are subscribed to (res/xml/home_key_service.xml), so this
+        // runs once per screen Google TV's launcher opens, not on every redraw.
+        if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        CharSequence cls = e.getClassName();
+        if (cls != null && cls.toString().endsWith("home.HomeActivity")) goHome();
     }
 
     private void goHome() {
-        gtvHomeShowing = false;
         Intent i = new Intent(this, HomeActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         try {

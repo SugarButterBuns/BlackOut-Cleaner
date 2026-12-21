@@ -440,10 +440,12 @@ pub struct Signals {
 }
 
 /// The verdict on a package and a sentence on what it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Judgement {
     pub verdict: Verdict,
     pub about: &'static str,
+    /// The catalog entry the verdict came from, if the package is in it.
+    pub entry: Option<&'static Entry>,
 }
 
 pub fn lookup(package: &str) -> Option<&'static Entry> {
@@ -458,9 +460,9 @@ pub fn verdict(package: &str) -> Verdict {
 /// Classifies any package. Catalog entries win, so `com.realtek.kara` is bloat even though
 /// it runs as `system` and other `com.realtek.*` packages are protected.
 pub fn judge(package: &str, s: &Signals) -> Judgement {
-    let j = |verdict, about| Judgement { verdict, about };
+    let j = |verdict, about| Judgement { verdict, about, entry: None };
     if let Some(entry) = lookup(package) {
-        return j(entry.verdict, entry.note);
+        return Judgement { verdict: entry.verdict, about: entry.note, entry: Some(entry) };
     }
     if let Some(reason) = protected_reason(package, s) {
         return j(Verdict::Protected, reason);
@@ -470,7 +472,9 @@ pub fn judge(package: &str, s: &Signals) -> Judgement {
     } else {
         "You installed this app."
     };
-    if SUSPICIOUS_FRAGMENTS.iter().any(|f| package.contains(f)) {
+    // Only for apps that came with the TV: an app you installed yourself whose name just
+    // happens to contain "tracking" (a parcel tracker, say) is your choice, not bloat.
+    if s.system && SUSPICIOUS_FRAGMENTS.iter().any(|f| package.contains(f)) {
         return j(Verdict::Suspected, about);
     }
     j(Verdict::Unknown, about)
@@ -592,6 +596,9 @@ mod tests {
     fn tracking_names_are_suspected() {
         assert_eq!(verdict("com.example.acr.service"), Verdict::Suspected);
         assert_eq!(verdict("com.samba.tv"), Verdict::Suspected);
+        // The same name on an app the user installed is just an app.
+        let installed = Signals { system: false, ..Signals::default() };
+        assert_eq!(judge("com.example.acr.service", &installed).verdict, Verdict::Unknown);
         assert_eq!(verdict("org.example.player"), Verdict::Unknown);
     }
 

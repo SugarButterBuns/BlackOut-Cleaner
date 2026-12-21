@@ -32,8 +32,7 @@ impl Key {
         };
         if !key.keystore.exists() {
             fs::create_dir_all(signing_dir)?;
-            let password = random_password();
-            fs::write(&key.password_file, &password)?;
+            write_private(&key.password_file, &random_password())?;
             run(
                 env.command(env.java_tool("keytool")?)
                     .args(["-genkeypair", "-keystore"])
@@ -48,7 +47,12 @@ impl Key {
                         "-validity",
                         "10000",
                     ])
-                    .args(["-storepass", &password, "-keypass", &password])
+                    // `:file` reads the password from the file, so it's never on a
+                    // command line, where other programs could see it.
+                    .arg("-storepass:file")
+                    .arg(&key.password_file)
+                    .arg("-keypass:file")
+                    .arg(&key.password_file)
                     .arg("-dname")
                     .arg(format!("CN={name}"))
                     .stdout(std::process::Stdio::null()),
@@ -61,6 +65,17 @@ impl Key {
         }
         Ok(key)
     }
+}
+
+/// Writes a file only its owner can read (on macOS and Linux; Windows user folders are
+/// private already).
+fn write_private(path: &Path, contents: &str) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, contents.as_bytes())?;
+    Ok(())
 }
 
 /// Aligns `unsigned` with zipalign and signs it into `out`, then checks the signature.

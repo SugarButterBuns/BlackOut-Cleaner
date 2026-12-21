@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 
 use crate::adb::{AdbConnection, ConnectStage};
 use crate::adbkey::AdbKey;
@@ -23,8 +23,8 @@ pub struct Platform {
     pub adb_addr: String,
     /// Where the ADB key is kept between runs.
     pub data_dir: PathBuf,
-    /// The bundled BlackOut Launcher APK.
-    pub launcher_apk: Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>,
+    /// The bundled BlackOut Launcher APK, if this build has one.
+    pub launcher_apk: Option<Arc<[u8]>>,
     /// Called after every event, to wake the UI up.
     pub wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -85,13 +85,17 @@ fn run(platform: Platform, rx: Receiver<Cmd>, tx: Sender<Event>) {
         let _ = tx.send(e);
         (platform.wake)();
     };
+    // Loaded on the first connect and kept: it never changes while the app runs.
+    let mut key: Option<AdbKey> = None;
     let mut conn: Option<AdbConnection> = None;
 
     for cmd in rx {
-        if matches!(cmd, Cmd::Connect) || conn.is_none() {
+        if matches!(cmd, Cmd::Connect) {
             conn = None;
+        }
+        if conn.is_none() {
             send(Event::Conn(Conn::Connecting));
-            match connect(&platform, &send) {
+            match connect(&platform, &mut key, &send) {
                 Ok(c) => {
                     conn = Some(c);
                     send(Event::Conn(Conn::Connected));
@@ -101,14 +105,13 @@ fn run(platform: Platform, rx: Receiver<Cmd>, tx: Sender<Event>) {
                     continue;
                 }
             }
-            if matches!(cmd, Cmd::Connect) {
-                // A fresh connection always starts with a full scan.
-                do_scan(conn.as_mut().unwrap(), &send);
-                continue;
-            }
         }
-        let c = conn.as_mut().unwrap();
-        let result = handle(c, &platform, cmd, &send);
+        let Some(c) = conn.as_mut() else { continue };
+        let result = match cmd {
+            // A fresh connection always starts with a full scan.
+            Cmd::Connect => scan(c, &send),
+            cmd => handle(c, &platform, cmd, &send),
+        };
         // Whatever happened, the action is over. Every button is ignored while the app is
         // busy, so a busy state left behind would lock the whole app until a restart.
         send(Event::Busy(None));
@@ -139,21 +142,28 @@ impl std::fmt::Display for DebuggingOff {
 
 impl std::error::Error for DebuggingOff {}
 
-fn connect(platform: &Platform, send: &dyn Fn(Event)) -> Result<AdbConnection> {
-    let key = AdbKey::load_or_create(&platform.data_dir.join("adbkey.pk8"))?;
+fn connect(platform: &Platform, key: &mut Option<AdbKey>, send: &dyn Fn(Event)) -> Result<AdbConnection> {
+    // Taken out of the slot and put back, rather than borrowed, so a key that failed to
+    // load simply leaves the slot empty for the next try.
+    let k = match key.take() {
+        Some(k) => k,
+        None => AdbKey::load_or_create(&platform.data_dir.join("adbkey.pk8"))?,
+    };
     let mut on_stage = |s: ConnectStage| match s {
         ConnectStage::WaitingForApproval => send(Event::Conn(Conn::WaitingForApproval)),
     };
-    AdbConnection::connect(&platform.adb_addr, &key, "BlackOut Cleaner", &mut on_stage)
+    let result = AdbConnection::connect(&platform.adb_addr, &k, "BlackOut Cleaner", &mut on_stage);
+    *key = Some(k);
+    result
 }
 
-fn do_scan(c: &mut AdbConnection, send: &dyn Fn(Event)) {
+/// Scans the TV and sends the result. An error goes back to `run` like any other, so a
+/// connection that died mid-scan is dropped instead of being used again.
+fn scan(c: &mut AdbConnection, send: &dyn Fn(Event)) -> Result<()> {
     send(Event::Busy(Some("Scanning the whole TV...".into())));
-    match scan::scan(c) {
-        Ok(s) => send(Event::Snapshot(Box::new(s))),
-        Err(e) => send(Event::Done { ok: false, message: format!("Scan failed: {e:#}") }),
-    }
-    send(Event::Busy(None));
+    let snapshot = scan::scan(c).context("Scan failed")?;
+    send(Event::Snapshot(Box::new(snapshot)));
+    Ok(())
 }
 
 fn handle(c: &mut AdbConnection, platform: &Platform, cmd: Cmd, send: &dyn Fn(Event)) -> Result<()> {
@@ -197,7 +207,12 @@ fn handle(c: &mut AdbConnection, platform: &Platform, cmd: Cmd, send: &dyn Fn(Ev
         Cmd::SetDns(host) => {
             busy(&format!("Switching DNS to {host} and testing it..."));
             let r = dns::enable(c, host)?;
-            done(r.internet_ok && r.ads_blocked > 0, format!("Ad blocking on with {host}. {}", r.summary()));
+            let blocks_ads = dns::PROVIDERS.iter().any(|p| p.host == host && p.blocks_ads);
+            let what = if blocks_ads { "Ad blocking" } else { "Encrypted DNS" };
+            done(
+                r.internet_ok && (!blocks_ads || r.ads_blocked > 0),
+                format!("{what} on with {host}. {}", r.summary()),
+            );
         }
         Cmd::Open { label, command } => {
             busy(&format!("{label}..."));
@@ -220,8 +235,11 @@ fn handle(c: &mut AdbConnection, platform: &Platform, cmd: Cmd, send: &dyn Fn(Ev
         }
         Cmd::InstallLauncher => {
             busy("Installing BlackOut Launcher...");
-            let apk = (platform.launcher_apk)().ok_or_else(|| anyhow!("the launcher APK isn't bundled in this build"))?;
-            let steps = launcher::install(c, &apk)?;
+            let apk = platform
+                .launcher_apk
+                .as_deref()
+                .ok_or_else(|| anyhow!("the launcher APK isn't bundled in this build"))?;
+            let steps = launcher::install(c, apk)?;
             done(true, steps.join("\n"));
         }
         Cmd::RemoveLauncher => {
@@ -231,13 +249,12 @@ fn handle(c: &mut AdbConnection, platform: &Platform, cmd: Cmd, send: &dyn Fn(Ev
         }
         Cmd::LauncherScreensaver(on) => {
             launcher::set_screensaver(c, on)?;
-            done(true, format!("Screensaver set to {}", if on { "BlackOut picture" } else { "basic colors" }));
+            done(true, format!("BlackOut screensaver {}", if on { "on" } else { "off" }));
         }
         Cmd::OpenLauncher => {
             launcher::open(c)?;
             return Ok(());
         }
     }
-    do_scan(c, send);
-    Ok(())
+    scan(c, send)
 }

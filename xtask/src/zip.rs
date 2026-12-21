@@ -65,11 +65,16 @@ impl Archive {
 
     fn parse(data: Vec<u8>) -> Result<Self> {
         // The end record is 22 bytes plus a comment of up to 65,535, so search backwards
-        // through at most that much for its signature.
+        // through at most that much for its signature. A real one's comment ends exactly
+        // at the end of the file, which rules out the same 4 bytes inside a comment.
         let earliest = data.len().saturating_sub(22 + 0xFFFF);
         let end = (earliest..=data.len().saturating_sub(22))
             .rev()
-            .find(|&at| u32_at(&data, at).is_ok_and(|sig| sig == END_RECORD))
+            .find(|&at| {
+                u32_at(&data, at).is_ok_and(|sig| sig == END_RECORD)
+                    && u16_at(&data, at + 20)
+                        .is_ok_and(|comment| at + 22 + usize::from(comment) == data.len())
+            })
             .context("no end-of-directory record")?;
         let count = u16_at(&data, end + 10)?;
         let dir_size = u32_at(&data, end + 12)?;
@@ -137,12 +142,21 @@ impl Archive {
         let contents = match entry.method {
             STORED => raw.to_vec(),
             DEFLATED => {
-                let mut out = Vec::with_capacity(entry.size as usize);
-                DeflateDecoder::new(raw).read_to_end(&mut out)?;
+                // The header's size is only trusted as far as reading one byte past it,
+                // so a damaged header can't make this inflate (or reserve) gigabytes.
+                let mut out = Vec::with_capacity((entry.size as usize).min(1 << 26));
+                DeflateDecoder::new(raw)
+                    .take(u64::from(entry.size) + 1)
+                    .read_to_end(&mut out)?;
                 out
             }
             other => bail!("{}: compression method {other} isn't supported", entry.name),
         };
+        ensure!(
+            contents.len() == entry.size as usize,
+            "{}: size doesn't match its header, the file is damaged",
+            entry.name
+        );
         let mut crc = Crc::new();
         crc.update(&contents);
         ensure!(
@@ -166,6 +180,11 @@ impl Archive {
                 entry.name
             );
             let path = dest.join(relative);
+            // A Unix symlink would be written as a plain file holding the link's target.
+            // The build uses none, and following one could lead outside `dest`.
+            if entry.made_on_unix && (entry.external_attrs >> 16) & 0o170_000 == 0o120_000 {
+                continue;
+            }
             if entry.name.ends_with('/') {
                 fs::create_dir_all(&path)?;
                 continue;
@@ -183,8 +202,6 @@ impl Archive {
                     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
                 }
             }
-            #[cfg(not(unix))]
-            let _ = (entry.made_on_unix, entry.external_attrs);
         }
         Ok(())
     }
@@ -211,6 +228,11 @@ pub fn append(zip_path: &Path, files: &[(String, &Path)]) -> Result<()> {
         let size = u32::try_from(contents.len()).context("file is over 4 GB")?;
         let compressed_size = u32::try_from(compressed.len()).context("file is over 4 GB")?;
         let name_len = u16::try_from(name.len()).context("name too long")?;
+        // Names are stored without the UTF-8 flag, which is only right for ASCII.
+        ensure!(
+            name.is_ascii(),
+            "{name}: zip names here must be plain ASCII"
+        );
         // Fields shared by the local header and the central directory record:
         // version needed 2.0, no flags, deflate, time 00:00, date 1980-01-01, CRC, sizes.
         let mut common = Vec::with_capacity(26);

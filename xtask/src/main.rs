@@ -11,7 +11,7 @@ mod zip;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 const USAGE: &str = "\
 Usage: cargo xtask <task> [options]
@@ -28,6 +28,7 @@ Tasks:
                 --jdk DIR           JDK 17
                 --build-tools DIR   Android build-tools
                 --android-jar FILE  android.jar from the API 34 platform
+                --sdk DIR           Android SDK, for build-tools and android.jar
               (default: toolchain/, then JAVA_HOME and the Android SDK)
   toolchain   Download JDK 17, build-tools 34 and platform 34 into toolchain/
                 --accept-android-sdk-license   after reading
@@ -45,25 +46,41 @@ fn main() -> ExitCode {
     }
 }
 
+enum Task {
+    Cleaner,
+    Launcher,
+    Toolchain,
+}
+
 fn run_task(args: Vec<String>) -> Result<()> {
     let mut args = args.into_iter();
-    let Some(task) = args.next() else {
+    let Some(name) = args.next() else {
         print!("{USAGE}");
         return Ok(());
     };
-    // Which switches (no value) and which options (one value) each task takes.
-    let (switches, valued): (&[&str], &[&str]) = match task.as_str() {
-        "cleaner" => (&["--emulator"], &["--sdk", "--jdk", "--abis"]),
-        "launcher" => (
-            &["--no-picture"],
-            &["--jdk", "--build-tools", "--android-jar"],
+    // Each task, with the switches (no value) and options (one value) it takes. An
+    // unknown task is reported before its options are looked at.
+    let (task, switches, valued): (Task, &[&str], &[&str]) = match name.as_str() {
+        "cleaner" => (
+            Task::Cleaner,
+            &["--emulator"],
+            &["--sdk", "--jdk", "--abis"],
         ),
-        "toolchain" => (&["--accept-android-sdk-license"], &[]),
-        _ => (&[], &[]),
+        "launcher" => (
+            Task::Launcher,
+            &["--no-picture"],
+            &["--jdk", "--build-tools", "--android-jar", "--sdk"],
+        ),
+        "toolchain" => (Task::Toolchain, &["--accept-android-sdk-license"], &[]),
+        "help" | "-h" | "--help" => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        other => bail!("unknown task {other:?}\n\n{USAGE}"),
     };
-    let mut options = Options::parse(args, switches, valued)?;
-    match task.as_str() {
-        "cleaner" => {
+    let options = Options::parse(args, switches, valued)?;
+    match task {
+        Task::Cleaner => {
             let mut opts = cleaner::Options {
                 sdk: options.path("--sdk"),
                 jdk: options.path("--jdk"),
@@ -77,52 +94,55 @@ fn run_task(args: Vec<String>) -> Result<()> {
                     .filter(|a| !a.is_empty())
                     .map(String::from)
                     .collect();
-                anyhow::ensure!(
+                ensure!(
                     !opts.abis.is_empty(),
                     "--abis needs at least one CPU type, such as arm64-v8a"
                 );
             }
             cleaner::build(opts)
         }
-        "launcher" => {
+        Task::Launcher => {
             let opts = launcher::Options {
                 no_picture: options.switch("--no-picture"),
                 jdk: options.path("--jdk"),
+                sdk: options.path("--sdk"),
                 build_tools: options.path("--build-tools"),
                 android_jar: options.path("--android-jar"),
             };
             launcher::build(opts).map(|_| ())
         }
-        "toolchain" => toolchain::download(options.switch("--accept-android-sdk-license")),
-        "help" | "-h" | "--help" => {
-            print!("{USAGE}");
-            Ok(())
-        }
-        other => bail!("unknown task {other:?}\n\n{USAGE}"),
+        Task::Toolchain => toolchain::download(options.switch("--accept-android-sdk-license")),
     }
 }
 
 /// The options given after the task: `--switch`, `--name value` or `--name=value`.
-/// Anything the task doesn't take is refused, so a misspelt option is reported
-/// instead of being silently ignored.
-struct Options(Vec<(String, Option<String>)>);
+/// Anything the task doesn't take is refused, and so is an option given twice, so a
+/// mistake is reported instead of being silently ignored.
+#[derive(Default)]
+struct Options {
+    switches: Vec<String>,
+    values: Vec<(String, String)>,
+}
 
 impl Options {
     fn parse(
-        args: impl Iterator<Item = String>,
+        mut args: impl Iterator<Item = String>,
         switches: &[&str],
         valued: &[&str],
     ) -> Result<Self> {
-        let mut parsed = Vec::new();
-        let mut args = args.peekable();
+        let mut parsed = Self::default();
         while let Some(arg) = args.next() {
             let (name, inline_value) = match arg.split_once('=') {
                 Some((name, value)) => (name.to_string(), Some(value.to_string())),
                 None => (arg, None),
             };
+            ensure!(
+                !parsed.switches.contains(&name) && !parsed.values.iter().any(|(n, _)| *n == name),
+                "{name} is given twice"
+            );
             if switches.contains(&name.as_str()) {
-                anyhow::ensure!(inline_value.is_none(), "{name} doesn't take a value");
-                parsed.push((name, None));
+                ensure!(inline_value.is_none(), "{name} doesn't take a value");
+                parsed.switches.push(name);
             } else if valued.contains(&name.as_str()) {
                 let value = match inline_value {
                     Some(value) => value,
@@ -130,28 +150,26 @@ impl Options {
                         .next()
                         .with_context(|| format!("{name} needs a value"))?,
                 };
-                parsed.push((name, Some(value)));
+                parsed.values.push((name, value));
             } else {
                 bail!("unknown option {name:?} for this task\n\n{USAGE}");
             }
         }
-        Ok(Self(parsed))
+        Ok(parsed)
     }
 
-    fn take(&mut self, name: &str) -> Option<Option<String>> {
-        let at = self.0.iter().position(|(n, _)| n == name)?;
-        Some(self.0.remove(at).1)
+    fn switch(&self, name: &str) -> bool {
+        self.switches.iter().any(|s| s == name)
     }
 
-    fn switch(&mut self, name: &str) -> bool {
-        self.take(name).is_some()
+    fn value(&self, name: &str) -> Option<String> {
+        self.values
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
     }
 
-    fn value(&mut self, name: &str) -> Option<String> {
-        self.take(name).flatten()
-    }
-
-    fn path(&mut self, name: &str) -> Option<PathBuf> {
+    fn path(&self, name: &str) -> Option<PathBuf> {
         self.value(name).map(PathBuf::from)
     }
 }

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 /// The repository's top folder. `CARGO_MANIFEST_DIR` is baked in at compile time and
 /// points at xtask/, so this works whichever folder `cargo xtask` was run from.
@@ -109,9 +109,17 @@ pub fn android_sdk(arg: Option<PathBuf>) -> Result<PathBuf> {
     } else {
         Some(home.join("Android/Sdk"))
     };
-    arg.or_else(|| std::env::var_os("ANDROID_HOME").map(PathBuf::from))
-        .or(default)
-        .filter(|p| p.is_dir())
+    if let Some(dir) = arg {
+        ensure!(dir.is_dir(), "--sdk {} isn't a folder", dir.display());
+        return Ok(dir);
+    }
+    // Each place in turn: a stale ANDROID_HOME mustn't hide a real SDK further down.
+    ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .into_iter()
+        .map(|var| std::env::var_os(var).map(PathBuf::from))
+        .chain([default])
+        .flatten()
+        .find(|p| p.is_dir())
         .context(
             "no Android SDK found: install it with Android Studio, set ANDROID_HOME or pass --sdk",
         )
@@ -133,26 +141,44 @@ pub fn jdk(arg: Option<PathBuf>) -> Result<PathBuf> {
     } else {
         None
     };
-    arg.or_else(|| std::env::var_os("JAVA_HOME").map(PathBuf::from))
-        .or(studio)
-        .filter(|p| p.join("bin").is_dir())
+    let is_jdk = |p: &Path| bin(&p.join("bin"), "javac").is_ok();
+    if let Some(dir) = arg {
+        ensure!(is_jdk(&dir), "--jdk {} has no bin/javac", dir.display());
+        return Ok(dir);
+    }
+    // Each place in turn: a JAVA_HOME left over from an uninstalled Java mustn't hide
+    // Android Studio's.
+    [std::env::var_os("JAVA_HOME").map(PathBuf::from), studio]
+        .into_iter()
+        .flatten()
+        .find(|p| is_jdk(p))
         .context("no JDK found: install Android Studio, set JAVA_HOME or pass --jdk")
 }
 
-/// The subfolder of `dir` with the highest version number in its name, such as the
-/// newest `build-tools/36.0.0` or `ndk/28.2.13676358`. Compares the numbers, not the
-/// text, so 36.0.0 beats 9.0.0.
-pub fn newest_version_dir(dir: &Path) -> Result<PathBuf> {
-    let version = |name: &str| -> Vec<u64> {
-        name.split(|c: char| !c.is_ascii_digit())
-            .filter_map(|part| part.parse().ok())
-            .collect()
+/// A sort key for a versioned name such as `36.0.0`, `28.2.13676358` or
+/// `jdk-17.0.21+9`: its numbers, compared as numbers, so 36.0.0 beats 9.0.0. A dash
+/// after the number marks a preview (`36.0.0-rc5`), which ranks below the release.
+pub fn version_key(name: &str) -> (Vec<u64>, bool) {
+    let from_number = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let (release, preview) = match from_number.split_once('-') {
+        Some((release, _)) => (release, true),
+        None => (from_number, false),
     };
+    let numbers = release
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    (numbers, !preview)
+}
+
+/// The subfolder of `dir` with the highest version in its name, such as the newest
+/// `build-tools/36.0.0` or `ndk/28.2.13676358`.
+pub fn newest_version_dir(dir: &Path) -> Result<PathBuf> {
     fs::read_dir(dir)
         .with_context(|| format!("can't read {}", dir.display()))?
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.path().is_dir())
-        .max_by_key(|entry| version(&entry.file_name().to_string_lossy()))
+        .max_by_key(|entry| version_key(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
         .with_context(|| format!("{} is empty", dir.display()))
 }
@@ -218,4 +244,18 @@ pub fn report_built(apk: &Path) -> Result<()> {
     }
     println!("Built: {} ({grouped} KB)", apk.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_key;
+
+    #[test]
+    fn versions_compare_as_numbers() {
+        assert!(version_key("36.0.0") > version_key("9.0.0"));
+        assert!(version_key("36.0.0") > version_key("36.0.0-rc5"));
+        assert!(version_key("36.0.0-rc5") > version_key("35.0.1"));
+        assert!(version_key("28.2.13676358") > version_key("28.0.12433566"));
+        assert!(version_key("jdk-21.0.1+12") > version_key("jdk-17.0.21+9"));
+    }
 }
